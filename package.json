@@ -1,0 +1,10 @@
+{
+  "name": "sc-logbook",
+  "version": "1.2.1",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/public.test.js"
+  }
+}
