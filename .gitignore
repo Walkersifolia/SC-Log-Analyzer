@@ -59,3 +59,17 @@ node_modules/
 .vs/
 .vscode/
 *.suo
+
+# Private update signing material and recovery exports. Never publish.
+/.signing/
+/更新签名与发布.local.md
+*.dpapi
+*.pfx
+*.p12
+*.p8
+*.key
+*.pem
+/tools/signing/bin/
+/tools/signing/obj/
+/tests/**/bin/
+/tests/**/obj/

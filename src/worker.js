@@ -1,16 +1,10 @@
 import { LogBuffer, analyze } from './engine.js';
-import { parseVehicleNames } from './vehicles.js';
-let names = new Map();
 let buffer,
   generation,
   timer,
   transmitted = 0,
   resetPending = false;
 self.onmessage = ({ data: m }) => {
-  if (m.type === 'names') {
-    names = parseVehicleNames(m.entries);
-    return;
-  }
   if (m.reset || generation !== m.generation) {
     clearTimeout(timer);
     generation = m.generation;
@@ -26,7 +20,7 @@ self.onmessage = ({ data: m }) => {
     timer = setTimeout(
       () => {
         try {
-          const events = analyze(lines, m.file, names);
+          const events = analyze(lines, m.file);
           self.postMessage({
             generation,
             events,

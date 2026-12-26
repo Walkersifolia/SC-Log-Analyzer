@@ -4,6 +4,11 @@ export const fields = [
   '玩家',
   '载具',
   '损毁状态',
+  '来源',
+  '来源类型',
+  '事故类型',
+  '罪名',
+  '撞击实体',
   '物品',
   '地点',
   '操作',
@@ -32,6 +37,7 @@ const aliases = {
   请求: '请求编号',
   日志: '原文',
   伤害: '伤害类型',
+  撞击对象: '撞击实体',
   分片: 'Shard',
   合约: '合约名',
 };
@@ -51,8 +57,21 @@ const related = {
     '邀请人',
   ],
   载具: ['载具', '名称', '英文名', '所属载具'],
-  物品: ['物品', '物品类名', '商品', '零件'],
-  地点: ['地点', '地点原名', '起点', '目标', '区域', '管辖方', '地点ID'],
+  来源: ['来源', '来源名称', '来源类别', '来源别名', '责任来源', '责任人ID'],
+  物品: ['物品', '物品类名', '物品英文名', '商品', '商品原名', '商品英文名', '零件', '零件原名', '零件英文名', '目标物品', '目标物品原名', '目标物品英文名'],
+  商品: ['商品', '商品原名', '商品英文名'],
+  店铺: ['店铺', '店铺名称'],
+  挂点: ['挂点', '挂点说明'],
+  武器: ['武器', '原始武器', '武器英文名', '所属武器', '所属武器原名', '所属武器英文名'],
+  零件: ['零件', '零件原名', '零件英文名'],
+  组件: ['组件', '组件原名', '组件英文名'],
+  涂装: ['涂装', '涂装原名', '涂装英文名'],
+  地点: ['地点', '地点原名', '地点英文名', '起点', '起点原名', '目标', '目标原名', '区域', '目标区域', '区域名称', '目标区域名称', '管辖方', '管辖方原名', '地点ID'],
+  合约名: ['合约名', '合约原名', '内部代号', '内部代号说明'],
+  目标: ['目标', '目标原名'],
+  起点: ['起点', '起点原名'],
+  管辖方: ['管辖方', '管辖方原名'],
+  撞击实体: ['撞击实体', '撞击实体原名'],
   原因: ['原因', '原因说明'],
   标签: ['事件标签'],
 };
@@ -85,7 +104,7 @@ export function values(e, k, lines) {
   if (k === '类别') return e.cats;
   if (e.kind === 'statistics' && ['行号', '原文', '标签'].includes(k)) return [];
   if (k === '行号') return e.lines.map(String);
-  if (k === '阶段' && e.kind === 'load') return e.steps.map((s) => s.title);
+  if (k === '阶段' && e.kind === 'load') return e.steps.flatMap((s) => [s.title, s.displayTitle].filter(Boolean));
   if (k === '原文') return e.lines.map((n) => lines[n - 1].raw);
   if (k === '标签') return [e.f.事件标签, ...e.lines.map((n) => lines[n - 1].tag)].filter(Boolean);
   if (k === '标题') return [e.title];
@@ -100,10 +119,12 @@ export function values(e, k, lines) {
 }
 export function indexData(events, lines) {
   const counts = new Map(),
+    byId = new Map(),
     groups = new Map(),
     sources = new Map(),
     keys = new Set(fields);
   for (const e of events) {
+    byId.set(e.id, e);
     for (const cat of e.cats) counts.set(cat, (counts.get(cat) || 0) + 1);
     if (!groups.has(e.group)) groups.set(e.group, []);
     groups.get(e.group).push(e);
@@ -119,14 +140,14 @@ export function indexData(events, lines) {
         e.cats.join(' '),
         ...Object.values(e.f),
         ...Object.values(e.meta),
-        ...(e.steps || []).map((s) => s.title + ' ' + s.text),
+        ...(e.steps || []).map((s) => [s.title, s.displayTitle, s.text].filter(Boolean).join(' ')),
         ...(e.kind === 'statistics' ? [] : e.lines.map((n) => lines[n - 1].raw)),
       ].join('\n'),
     );
     e.utc = stamp(e.t, true);
     e.local = stamp(e.t, false);
   }
-  return { events, lines, counts, groups, sources, keys };
+  return { events, lines, counts, groups, sources, keys, byId };
 }
 export function filterData(
   index,
@@ -152,7 +173,7 @@ export function filterData(
   const words = parsed.words;
   const time = (t) => (!from || t >= from) && (!to || t <= to);
   function matches(e) {
-    if (context) return e.t >= context.a && e.t <= context.b;
+    if (context) return (!context.session || context.session === e.meta.会话) && e.t >= context.a && e.t <= context.b;
     if ((cats && !e.cats.some((k) => cats.has(k))) || (mine && !e.mine) || (bad && !e.bad) || !matchFields(e))
       return false;
     if (raw) return true;
@@ -260,7 +281,7 @@ export function serialize(items, raw, ext, masked, utc) {
   const records = items.map((e) => {
     if (masked) {
       const safe = {
-        相对秒数: Math.round((e.t - start) / 100) / 10,
+        相对秒数: (e.t - start) / 1000,
         类别: e.cats.join(' / '),
         事件: /^[\u3400-\u9fff ·]+$/.test(e.title) ? e.title : e.kind,
       };
@@ -269,6 +290,14 @@ export function serialize(items, raw, ext, masked, utc) {
         ['直接解体', '载具瘫痪', '瘫痪后解体', '载具解体', '载具损毁'].includes(e.f.损毁状态)
       )
         safe.损毁状态 = e.f.损毁状态;
+      if (e.kind === 'destroy' && e.f.来源类型 === 'AI') {
+        safe.来源类型 = 'AI';
+        safe.来源名称 = ['无人安防系统', '轨道哨戒安防系统'].includes(e.f.来源名称) ? e.f.来源名称 : 'AI 控制实体';
+      }
+      if (e.kind === 'crime' && e.f.罪名 === '擅闯') {
+        safe.罪名 = '擅闯';
+        if (['一级', '二级', '三级'].includes(e.f.罪名程度)) safe.罪名程度 = e.f.罪名程度;
+      }
       for (const k of [
         '数量',
         '目标数量',
@@ -324,7 +353,7 @@ export function serialize(items, raw, ext, masked, utc) {
           ? Object.entries(r)
               .map(([k, v]) => k + '：' + v)
               .join('  ')
-          : `${r.时间}  ${r.事件}  ${r.内容}  [${r.来源行}]`,
+          : `${r.时间}  ${r.事件}  ${r.内容}  来源行：${r.来源行.split(',').map((n) => 'L' + n).join('、')}`,
     )
     .join('\r\n');
 }

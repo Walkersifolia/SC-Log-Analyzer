@@ -14,17 +14,6 @@ const places = {
 };
 const location = (id) =>
   Object.entries(places).find(([k]) => id.toLowerCase().includes(k.toLowerCase()))?.[1] || id;
-const names = [
-  [/blue_white/i, '蓝白多功能工具'],
-  [/red_orange|orange_red/i, '红橙多功能工具'],
-  [/tractorbeam/i, '牵引模块'],
-  [/multitool.*mining/i, '采矿模块'],
-  [/scrip_merc/i, '佣兵代币'],
-  [/volt_rifle_energy_01_mag/i, 'VOLT 能量步枪弹匣'],
-  [/multitool.*salvage/i, '回收修理模块'],
-  [/Paint_Atlas_White_Grey_Camo/i, '白灰迷彩涂装'],
-];
-const translate = (id) => names.find(([re]) => re.test(id))?.[1] || id;
 const slots = (port) =>
   port
     .split(':')
@@ -246,7 +235,12 @@ function inventory(c) {
     if (f.结果 === '等待中') {
       f.来源容器 ||= valid(field(s, 'Source ?Inventory'));
       f.目标容器 ||= valid(field(s, 'Target ?Inventory'));
-      f.物品类名 ||= valid(field(s, 'ItemClass')) || valid(field(s, 'Source'));
+      // 批量移动的 ItemClass[[A] [B] ] 是一个请求，不是名称为「[A」的单件物品。
+      if (!f.物品类名) {
+        const batch = s.match(/\bItemClass\s*\[((?:\s*\[[^\[\]]+\])+\s*)\]/i)?.[1];
+        const classes = batch && [...batch.matchAll(/\[([^\[\]]+)\]/g)].map((x) => x[1].trim());
+        f.物品类名 = classes?.join(' / ') || valid(field(s, 'ItemClass')) || valid(field(s, 'Source'));
+      }
       if ((f.来源容器 + ' ' + f.目标容器).includes(':Location:') && !f.地点)
         attachLocation(e, locations.get(player));
       const amounts = s.match(/Source\[[^\]]*\] amount\[(\d+)\].*?Target\[[^\]]*\] amount\[(\d+)\]/);
@@ -271,7 +265,7 @@ function inventory(c) {
   for (const e of actions) {
     const f = e.f,
       op = f.操作;
-    f.物品 = translate(f.物品类名);
+    f.物品 = f.物品类名;
     e.title =
       op === '交互' && f.装备槽 ? f.方式 || '装备' : op === '查询' ? (f.地点 ? '地点库存' : '查询库存') : op;
     const pair = [container(f.来源容器), container(f.目标容器)].filter(Boolean).join(' → ');
@@ -377,10 +371,22 @@ export function assets(c) {
         e.bad = true;
       } else e.f.有效准备行 = String(n);
       c.link(e, l);
-      if (area) e.f.地点 = area;
+      if (area) {
+        e.f.地点 = area;
+        // 英文客户端会将属主和机库类型写在同一时间戳的相邻两行。
+        const next = c.lines[n - c.lines[0].n + 1];
+        if (/(?:['’]s|的)$/i.test(area) && next?.t === t && !next.tag && !c.used.has(next.n)) {
+          const suffix = next.s.match(/^\s*((?:Small|Medium|Large|Extra Large|XL) Hangar|(?:小型|中型|大型|超大型)机库)\s*(?:\[(\d+)\]\s*)?\[Team_GameServices\]\[ASOP\]\s*$/i);
+          if (suffix) {
+            e.f.地点 += ' ' + suffix[1];
+            if (suffix[2]) e.f.机库ID = suffix[2];
+            c.link(e, next);
+          }
+        }
+      }
       if (done) {
         e.f.状态 = '已生成';
-        e.f.车库号 = read(area, /(\d+)/);
+        e.f.车库号 = read(area, /(?:车库|机库|Garage|Hangar)\s*#?\s*(\d+)\b/i) || read(area, /^(\d+)$/);
         e.title = '载具已生成';
         e.bad = false;
         e.f.停靠ID = read(s, /LandingATCId: \[(\d+)/);
@@ -411,10 +417,10 @@ export function assets(c) {
       const part = field(s, 'EntityClass'),
         port = field(s, 'Port');
       const what = s.trimStart().startsWith('Attach') ? '安装' : '拆卸';
-      batch.steps.push({ n, title: what, text: join(translate(part) || field(s, 'EntityId'), port) });
+      batch.steps.push({ n, title: what, text: join(part || field(s, 'EntityId'), port) });
       batch.f.零件 = [batch.f.零件, part].filter(Boolean).join(' / ');
       batch.f.挂点 = [batch.f.挂点, port].filter(Boolean).join(' / ');
-      if (/paint/i.test(part)) batch.f.涂装 = translate(part);
+      if (/paint/i.test(part)) batch.f.涂装 = part;
       batch.text = batch.steps.map((a) => a.title + ' ' + a.text).join('，');
     } else if (tag.includes('FreightElevatorUIProvider::DumpKioskInformation')) {
       const kiosk = s.match(/\] (\S+?)\[(\d+)\] - Dumping/),

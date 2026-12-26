@@ -13,8 +13,10 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (UpdateTransaction.RunHelperIfRequested(args)) return;
+        var resume = UpdateTransaction.TryGetResume(out var file, out var follow);
         ApplicationConfiguration.Initialize();
-        Application.Run(new Viewer(args.FirstOrDefault()));
+        Application.Run(new Viewer(resume ? file : args.FirstOrDefault(), resume && follow));
     }
 }
 
@@ -25,7 +27,9 @@ internal sealed class Viewer : Form
     readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Ink };
     readonly System.Windows.Forms.Timer clock = new() { Interval = 800 };
     readonly Catalog catalog = new();
+    readonly Updates updates;
     readonly string? launchFile;
+    readonly bool resumeFollow;
     int generation, listVersion;
     string? file;
     bool live, busy;
@@ -35,9 +39,11 @@ internal sealed class Viewer : Form
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
-    public Viewer(string? initial)
+    public Viewer(string? initial, bool follow)
     {
         launchFile = initial;
+        resumeFollow = follow;
+        updates = new Updates(this, Post);
         Text = "SC 日志分析器";
         Font = new Font("Microsoft YaHei UI", 9);
         BackColor = Ink;
@@ -49,7 +55,7 @@ internal sealed class Viewer : Form
         MinimumSize = new Size(Math.Min(Px(665), work.Width), Math.Min(Px(480), work.Height));
         Controls.Add(view);
         Shown += Start;
-        FormClosed += (_, _) => { clock.Dispose(); generation++; };
+        FormClosed += (_, _) => { updates.Dispose(); clock.Dispose(); generation++; };
         clock.Tick += async (_, _) => { if (live && !busy) await ReadMore(); };
     }
 
@@ -124,6 +130,12 @@ internal sealed class Viewer : Form
             string Arg(string key) => data.TryGetProperty(key, out var val) ? val.GetString() ?? "" : "";
             switch (Arg("cmd"))
             {
+                case "checkVersion":
+                    await updates.CheckAsync(data.TryGetProperty("automatic", out var auto) && auto.ValueKind == JsonValueKind.True);
+                    break;
+                case "installVersion": await updates.InstallAsync(Arg("confirmation"), file, live); break;
+                case "cancelUpdate": updates.Cancel(); break;
+                case "releasePage": updates.OpenPage(); break;
                 case "notices":
                     var assembly = Assembly.GetExecutingAssembly();
                     using (var notices = new StreamReader(assembly.GetManifestResourceStream("notices.txt")!))
@@ -136,10 +148,16 @@ internal sealed class Viewer : Form
                     ApplyAppearance(Arg("theme") == "light");
                     break;
                 case "ready":
+                    UpdateAftercare.Attach(message =>
+                    {
+                        if (IsHandleCreated && !IsDisposed && !Disposing)
+                            _ = InvokeAsync(() => Post(new { type = "updateWarning", message }));
+                    });
+                    UpdateTransaction.SignalReady();
                     catalog.Discover();
                     _ = ListFiles();
                     var initial = File.Exists(launchFile) ? Path.GetFullPath(launchFile) : null;
-                    if (initial != null) await Open(initial, "snapshot");
+                    if (initial != null) await Open(initial, "snapshot", resumeFollow);
                     else await Current();
                     break;
                 case "branch":
@@ -212,12 +230,8 @@ internal sealed class Viewer : Form
         live = follow ?? kind == "current";
         reader = new LogReader(path);
         lastError = null;
-        int id = ++generation;
-        var active = catalog.Active;
-        busy = true;
-        var names = await Task.Run(() => Catalog.VehicleNames(active));
-        if (id != generation) return;
-        Post(new { type = "file", path, mode, live, generation = id, names });
+        generation++;
+        Post(new { type = "file", path, mode, live, generation });
         await ReadMore();
     }
     string? lastError;

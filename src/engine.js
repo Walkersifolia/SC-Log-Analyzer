@@ -3,6 +3,10 @@ import { assets } from './assets.js';
 import { session } from './session.js';
 import { flight } from './flight.js';
 import { labelVehicles, levelName } from './vehicles.js';
+import { buildIncidents } from './incidents.js';
+import { labelItems } from './item-names.js';
+import { labelEventLanguage } from './event-language.js';
+import { labelLocations, labelNotices } from './localize.js';
 
 export const categories = {
   通用: ['基础信息', '账户相关', '统计信息'],
@@ -10,7 +14,7 @@ export const categories = {
   日常玩法: ['合约任务', '购物交易', '奖励提示'],
   物品与资产: ['本地库存', '物品操作', '穿戴装备', '载具终端', '保险理赔', '舰船改装', '机库与货梯'],
   通知与社交: ['HUD 通知', '小队', '载具频道', '玩家关联', '医疗提示'],
-  人物与载具: ['致命碰撞', '载具损毁', '角色死亡', '角色状态', '载具控制'],
+  人物与载具: ['致命碰撞', '载具损毁', '角色死亡', '角色状态', '载具控制', '犯罪与执法'],
   运行与诊断: ['服务器与网络', '加载性能', '硬件与渲染', '游戏崩溃', '错误与警告', '未识别'],
   其他记录: ['截图', '竞技场', '系统与调试'],
 };
@@ -226,6 +230,7 @@ function build(lines, seq, file, names) {
   // 没有对应游戏事件的物理行仅保留在原文，不生成兜底事件，也不参与类别计数。
   for (const parse of [social, assets, session, flight]) parse(c);
   if (!events.length) return events;
+  labelLocations(events);
   labelVehicles(events, names);
   events.sort((a, b) => a.n - b.n);
   totals(c);
@@ -252,10 +257,14 @@ function build(lines, seq, file, names) {
         /^(login|shot|shop|inventory|pu|claim|asop|arena|popup|quit|crash)$/.test(e.kind);
     }
   }
+  buildIncidents(c, names);
+  labelItems(events);
+  labelEventLanguage(events);
+  labelNotices(events);
   return events;
 }
 
-export function analyze(lines, file = 'Game.log', names = new Map()) {
+export function analyze(lines, file = 'Game.log', names) {
   const events = [];
   let begin = 0,
     seq = 0,

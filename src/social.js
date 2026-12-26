@@ -112,7 +112,7 @@ function classifyNotices(c, notices) {
   let previous;
   for (const e of notices.values()) {
     const text = e.text;
-    if (memberNotice(c, e, text, joined) || areaNotice(e, text) || contractNotice(e, text)) continue;
+    if (memberNotice(c, e, text, joined) || lawNotice(e, text) || areaNotice(e, text) || contractNotice(e, text)) continue;
     const member = text.match(
       /^([\w-]+)\s*(?:已(开始|完成)量子航行校准|开始量子航行到|(?:has )?(started|completed|finished) (?:quantum (?:travel )?)?calibration)/i,
     );
@@ -240,6 +240,41 @@ function memberNotice(c, e, text, joined) {
   return true;
 }
 
+// 仅处理明确的事件模板。「日志条目已添加：犯罪记录」不是又一次犯罪。
+function lawNotice(e, text) {
+  const law = ['犯罪与执法'];
+  const fine = text.match(/^(?:Fined|罚款|被罚款)\s*[:：]?\s*([\d,]+)\s*(a?UEC)\b/i);
+  if (fine) {
+    categorize(e, 'fine', law, '收到罚款', `${fine[1]} ${fine[2]}`, { 罚款金额: fine[1], 币种: fine[2] });
+    return true;
+  }
+  const entry = text.match(/^(?:犯罪记录|犯罪纪录|criminal record|crime recorded|crime committed|offense recorded)\s*[:：]\s*(.+)$/i);
+  if (entry) {
+    const crime = entry[1].match(/^(擅闯|非法侵入|trespassing|trespass)\s*(?:[（(]\s*(.+?)\s*[）)])?[。.]*$/i);
+    const degree = crime?.[2]?.toLowerCase().replace(/[\s-]+/g, '');
+    const rank = ['一级', '二级', '三级'].find((x, i) =>
+      [x, `${i + 1}级`, ['firstdegree', 'seconddegree', 'thirddegree'][i], ['1stdegree', '2nddegree', '3rddegree'][i]].includes(degree),
+    );
+    const name = crime ? '擅闯' : entry[1];
+    categorize(e, 'crime', law, '犯罪记录', crime && (!degree || rank) ? name + (rank ? `（${rank}）` : '') : entry[1], {
+      罪名: name, 罪名程度: rank,
+    });
+    return true;
+  }
+  const level = text.match(/^(?:犯罪等级|crime\s*stat(?:\s*(?:rating|level))?)\s*(?:已|has been|has|was|is)?\s*(上升|增加|下降|降低|清除|increased|raised|decreased|lowered|reduced|cleared)(?![a-z])/i);
+  if (level) {
+    const change = /上升|增加|increased|raised/i.test(level[1]) ? '上升'
+      : /清除|cleared/i.test(level[1]) ? '清除' : '下降';
+    categorize(e, 'crimestat', law, '犯罪等级变化', text, { 犯罪等级变化: change });
+    return true;
+  }
+  if (/^(?:非法侵入|trespassing)[.!。！]?$/i.test(text)) {
+    categorize(e, 'trespass', law, '非法侵入提示', text);
+    return true;
+  }
+  return false;
+}
+
 function areaNotice(e, text) {
   const area = ['区域与管辖'];
   const left = /离开|远离|退出|\b(?:leaving|left|exiting|exited)\b/i.test(text);
@@ -252,22 +287,26 @@ function areaNotice(e, text) {
         /(?:进入|离开|entered|entering|left|leaving|now in)\s*(?:the )?(.+?)\s*(?:管辖区|jurisdiction)/i,
       )?.[1];
     const action = journal ? '日志解锁' : direction + '管辖区';
+    const prison = !journal && /克莱舍尔更生设施|Klescher Rehabilitation Facility/i.test(text);
+    if (prison) area.push('犯罪与执法');
     categorize(e, journal ? 'journal' : 'jurisdiction', area, action, jurisdiction || text, {
       管辖方: jurisdiction,
+      监狱管辖: prison ? direction : '',
       动作: action,
     });
   } else if (/监管区|\b(?:un)?monitored (?:space|area|zone)\b/i.test(text)) {
     const status = /unmonitored/i.test(text) !== left ? '未监管' : '受监管';
     categorize(e, 'monitor', area, '监管覆盖', text, { 监管状态: status, 动作: direction });
   } else if (
-    /禁火区|限制区域|管制区域|私人领地|armistice|restricted (?:area|zone|space)|private property/i.test(text)
+    /禁火区|限制区域|管制区域|私人领地|私人区域|armistice|restricted (?:area|zone|space)|private (?:property|area|territory)/i.test(text)
   ) {
     const zone = /禁火区|armistice/i.test(text)
       ? '禁火区'
-      : /私人领地|private property/i.test(text)
+      : /私人领地|私人区域|private (?:property|area|territory)/i.test(text)
         ? '私人领地'
         : '限制区域';
     const action = /转移|relocated/i.test(text) ? '位置转移' : direction;
+    if (zone !== '禁火区') area.push('犯罪与执法');
     categorize(e, 'restriction', area, zone, text, { 区域: zone, 动作: action });
   } else return false;
   return true;

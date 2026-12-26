@@ -50,34 +50,6 @@ internal sealed class Catalog
         }
         return Detect(path) ?? Detect(Path.Combine(path, "StarCitizen")) ?? throw new IOException("未找到游戏分支、Game.log 或 logbackups");
     }
-    // 仅从游戏安装目录取整车名称。优先同一安装的 LIVE 社区汉化；不信任日志内的路径。
-    public static string[] VehicleNames(string? active)
-    {
-        if (active == null) return [];
-        var live = Path.Combine(Directory.GetParent(active)?.FullName ?? active, "LIVE");
-        foreach (var dir in new[] { live, active }.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var ini = Path.Combine(dir, "data", "Localization", "chinese_(simplified)", "global.ini");
-            if (!File.Exists(ini)) continue;
-            try
-            {
-                using var file = new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(file);
-                var entries = new List<string>();
-                while (reader.ReadLine() is { } line)
-                    if (line.AsSpan().TrimStart().StartsWith("vehicle_Name", StringComparison.OrdinalIgnoreCase))
-                        entries.Add(line);
-                if (entries.Count > 0) return entries.ToArray();
-            }
-            catch (Exception err) when (err is IOException or UnauthorizedAccessException)
-            {
-                // 文件更新或不可读时退回其他可用分支；没有词库仍可打开日志。
-                System.Diagnostics.Debug.WriteLine(err.Message);
-            }
-        }
-        return [];
-    }
-
     public bool IsArchive(string path) => Active != null && string.Equals(Path.GetDirectoryName(path), Path.Combine(Active, "logbackups"), StringComparison.OrdinalIgnoreCase) && path.EndsWith(".log", StringComparison.OrdinalIgnoreCase);
 
     static readonly Regex FileTime = new(@"(\d{1,2} [a-zA-Z]{3} \d{2} \(\d{2} \d{2} \d{2}\))");

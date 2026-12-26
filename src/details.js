@@ -153,12 +153,15 @@ function damageInfo(e, words, when) {
       : '';
   const facts =
     kv('损毁原因', f.原因说明 || '未记录', f.原因说明 ? '原因' : '', words) +
-    kv('责任来源', who || '未记录', who ? '责任来源' : '', words) +
+    kv(f.原因 === 'Collision' ? '日志归属' : '击毁来源', f.来源名称 || who || '未记录', f.来源名称 ? '来源名称' : who ? '责任来源' : '', words) +
+    (f.来源类型 && f.来源类型 !== '未记录' ? kv('来源类型', f.来源类型, '来源类型', words) : '') +
+    (f.事故类型 ? kv('事故类型', f.事故类型, '事故类型', words) : '') +
     (f.载具 ? kv('型号 ID', f.载具, '载具', words) : '') +
     (f.名称匹配 ? kv('名称匹配', f.名称匹配) : '') +
     (f.实体ID ? kv('实体 ID', f.实体ID, '实体ID', words) : '') +
     (f.区域 ? kv('所在区域', f.区域, '区域', words) : '');
   const technical =
+    (who ? kv('原始来源', who, '责任来源', words) : '') +
     level('前等级', f.前等级) +
     level('后等级', f.后等级) +
     ['原因', '所有者ID', '驾驶员ID', '责任人ID', '标志', '权限']
@@ -174,6 +177,33 @@ function damageInfo(e, words, when) {
       facts + `<details class="raw-fields"><summary>日志字段</summary>${technical}</details>`,
     ),
   };
+}
+function incidentBlock(e, index, words, limit) {
+  const report = e.incident;
+  if (!report) return '';
+  const links = report.links.slice(0, limit);
+  const steps = links.map(({ id, ms, label, level }) => {
+    const item = index.byId.get(id);
+    if (!item) return '';
+    const delta = (ms > 0 ? '+' : ms < 0 ? '−' : '') + (Math.abs(ms) / 1000).toFixed(3) + ' s';
+    const anchor = id === report.anchor;
+    return `<li class="${anchor ? 'origin' : ''}">
+      <button data-act="incidentEvent" data-id="${esc(id)}" class="evidence" ${item === e ? 'aria-current="true"' : ''}>
+        <time>${delta}</time><span>${markup(label, words)}<small>${esc(level)}${anchor ? ' · 时间基准' : ''}</small></span>
+      </button>
+      ${button('locate', '', `L${item.n}`, `class="line-ref ghost" data-n="${item.n}" title="查看第 ${item.n} 行原文"`)}
+    </li>`;
+  }).join('');
+  const more = report.links.length - links.length;
+  return block('事故复盘', 'clock',
+    `<div class="incident">${report.facts.map((v) => `<p>${markup(v, words)}</p>`).join('')}
+      ${report.hint ? `<p class="hypothesis"><b>可能原因</b>　${esc(report.hint)}</p>` : ''}
+      ${report.unknown ? `<p class="unrecorded">${esc(report.unknown)}</p>` : ''}
+      <ol aria-label="事故经过">${steps}</ol>
+      ${more > 0 ? button('more', 'down', `另有 ${more} 条记录`, 'class="ghost"') : ''}
+    </div>`,
+    button('incidentCopy', 'copy', '复制事故摘要', 'title="仅复制脱敏的本次事故信息"'),
+  );
 }
 export function showDetails(el, info) {
   const { index, chosen: e, raw, words, when, time, limit, send } = info;
@@ -253,7 +283,7 @@ export function showDetails(el, info) {
             .slice(0, limit)
             .map(
               (s) =>
-                `<button data-act="locate" data-n="${s.n}" class="jump" title="${esc(s.title)}"><span class="clip">${markup(s.title, words)}</span><span class="grow"></span><small style="flex:none">${esc(s.text)}</small></button>`,
+                `<button data-act="locate" data-n="${s.n}" class="jump" title="${esc(s.title)}"><span class="clip">${markup(s.displayTitle || s.title, words)}</span><span class="grow"></span><small style="flex:none">${esc(s.text)}</small></button>`,
             )
             .join('') + (e.steps.length > limit ? button('more', 'down', '显示更多', 'class="ghost"') : ''),
         )
@@ -302,6 +332,7 @@ export function showDetails(el, info) {
   el.innerHTML =
     head(damage ? '载具损毁' : '事件详情', damage ? 'burst' : 'file', overviewBtn) +
     caption +
+    incidentBlock(e, index, words, limit) +
     extra +
     hist(e) +
     stages +

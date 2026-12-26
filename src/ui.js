@@ -67,7 +67,7 @@ export const esc = (s) =>
   );
 export const fmt = (n) => n.toLocaleString('en-US');
 export const catIcons =
-  'launch user chart pin nav train task bag star box move shirt ship shield tool hangar bell people radio link health warning burst target health ship server chart cpu warning warning code camera target code'.split(
+  'launch user chart pin nav train task bag star box move shirt ship shield tool hangar bell people radio link health warning burst target health ship shield server chart cpu warning warning code camera target code'.split(
     ' ',
   );
 export function markup(text, words) {

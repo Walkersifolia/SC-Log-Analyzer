@@ -3,6 +3,8 @@ import { parseQuery, indexData, filterData, project, values, serialize } from '.
 import { icon, catIcons, esc, markup, button, fileName, short, fmt, isCritical } from './ui.js';
 import { showDetails } from './details.js';
 import { responsible } from './vehicles.js';
+import { incidentSummary } from './incidents.js';
+import { createUpdatePanel } from './updates.js';
 
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
@@ -110,6 +112,10 @@ function resetFilters() {
   prevPage = null;
   collapsed.clear();
 }
+const updates = createUpdatePanel(send, notify, () => {
+  popup('release', title('软件更新') + '<section id="updates" aria-label="软件更新"></section>', 568);
+  return menu.querySelector('#updates');
+});
 bridge.addEventListener('message', ({ data: m }) => {
   switch (m.type) {
     case 'branches':
@@ -121,7 +127,6 @@ bridge.addEventListener('message', ({ data: m }) => {
       if (menu.open && menu.dataset.name === 'files') fileChoices();
       break;
     case 'file': {
-      worker.postMessage({ type: 'names', entries: m.names });
       const same = file.path === m.path && file.mode === m.mode;
       if (!same) {
         clearTimeout(searchTimer);
@@ -133,6 +138,7 @@ bridge.addEventListener('message', ({ data: m }) => {
         followTail = true;
         list.scrollTop = 0;
         inspector.hidden = narrow.matches;
+        inspector.replaceChildren();
       }
       unseen.clear();
       Object.assign(file, { path: m.path, generation: m.generation, mode: m.mode, live: m.live, size: 0 });
@@ -160,10 +166,18 @@ bridge.addEventListener('message', ({ data: m }) => {
       popup(
         'notices',
         title(`SC 日志分析器 · v${m.version}`) +
-          '<p class="subtle">项目许可与第三方声明</p><pre class="rawcopy" tabindex="0"></pre>',
+          '<section id="updates" aria-label="软件更新"></section>' +
+          '<details class="licenses"><summary>项目许可与第三方声明</summary><pre class="rawcopy" tabindex="0"></pre></details>',
         680,
       );
+      updates.mount(menu.querySelector('#updates'));
       menu.querySelector('pre').textContent = m.text;
+      break;
+    case 'update':
+      updates.receive(m);
+      break;
+    case 'updateWarning':
+      updates.warning(m.message);
       break;
     case 'notice':
       notify(m.text);
@@ -221,7 +235,7 @@ worker.onmessage = ({ data: m }) => {
   loading = false;
   pending = false;
   file.size = m.size;
-  if (chosen) chosen = index.events.find((e) => e.id === chosen.id) || null;
+  if (chosen) chosen = index.byId.get(chosen.id) || null;
   rawN = Math.min(rawN, lines.length);
   labelFile();
   render();
@@ -292,7 +306,11 @@ function currentAnchor() {
 function restoreAnchor(a) {
   if (!a) return;
   const i = findRow(a.id, a.n);
-  if (i >= 0) list.scrollTop = i * unit + a.dy;
+  if (i >= 0) {
+    list.scrollTop = i * unit + a.dy;
+    // 长原文跳回短结果时，旧滚动量可能在下一帧之前超出新列表。
+    draw();
+  }
 }
 function findRow(id, n) {
   let i = rows.findIndex((r) =>
@@ -475,7 +493,7 @@ function damageRow(e) {
     name = f.名称 || f.英文名 || f.载具?.replaceAll('_', ' ') || '未知载具';
   const english = f.名称 && f.英文名 ? f.英文名 : '';
   const who = responsible(f);
-  const source = !who ? '未记录' : /^AIModule_/i.test(who) ? '自动控制模块' : who;
+  const source = f.来源名称 || who || '未记录';
   const secondary = english || (f.载具 !== name ? f.载具 : '');
   const id = f.实体ID;
   return `<span class="body damage-body" title="${esc(e.text)}">
@@ -483,7 +501,7 @@ function damageRow(e) {
       <span class="zh clip">${markup(name, words)}</span>${secondary ? `<span class="en clip">${markup(secondary, words)}</span>` : ''}
     </span>
     <span class="damage-note"><span class="clip cause">${markup(f.原因说明 || '原因未记录', words)}</span>
-      <span class="clip source" title="${esc(who || '未记录')}">来源　${markup(source, words)}</span>
+      <span class="clip source" title="${esc(who || '未记录')}">${f.原因 === 'Collision' ? '归属' : '来源'}　${markup(source, words)}</span>
     </span>
     ${id ? `<span class="vehicle-serial" title="实体 ID：${esc(id)}"><span class="clip">${markup(id, words)}</span></span>` : ''}
   </span>`;
@@ -520,11 +538,11 @@ function rowHtml(r, i) {
   const more =
     !step &&
     !isGroup &&
-    (e.kind === 'shop' ||
+    (e.kind === 'fatal' || e.kind === 'death' || e.kind === 'shop' ||
       (e.kind === 'inventory' && e.f.操作 !== '查询') ||
       e.kind === 'route' ||
       txt.length > 49);
-  if (step && e.kind === 'load') txt = step.title + ' · ' + txt;
+  if (step && e.kind === 'load') txt = (step.displayTitle || step.title) + ' · ' + txt;
   const t = time(step ? index.lines[step.n - 1].t : e.t);
   return `<div role="listitem" class="row${critical ? ' critical' : ''} ${damage ? 'damage' : ''}${selected ? ' selected' : ''}${r.child || step ? ' sub' : ''}${e.bad && !isGroup ? ' issue' : ''}" data-index="${i}" data-line="${e.n}" style="--tone:var(--${tone})">
     ${expand ? button('fold', active ? 'down' : 'right', '', `class="fold" title="${active ? '收起' : '展开'}" aria-expanded="${!!active}"`) : '<span></span>'}
@@ -558,7 +576,10 @@ narrow.addEventListener('change', () => {
 });
 inspector.hidden = narrow.matches;
 function details() {
-  if (inspector.hidden) return;
+  if (inspector.hidden) {
+    if (!sel()) inspector.replaceChildren();
+    return;
+  }
   showDetails(inspector, {
     index,
     chosen: isRaw() ? null : chosen,
@@ -652,7 +673,7 @@ function back() {
   prevPage = null;
   Object.assign(state, p.state);
   q.value = state.q;
-  chosen = index.events.find((e) => e.id === p.chosen?.id) || null;
+  chosen = index.byId.get(p.chosen?.id) || null;
   rawN = p.rawN;
   selectedGroup = p.selectedGroup;
   open = p.open;
@@ -685,13 +706,14 @@ function jumpLine(n) {
 function context(e) {
   if (!e) return;
   remember();
-  state.context = { a: e.t - 120000, b: e.t + 30000 };
+  state.context = { a: e.t - 120000, b: e.t + 30000, session: e.meta.会话 };
   state.mode = 'detail';
   q.value = '';
   state.q = '';
   state.filters = [];
   chosen = e;
   selectedGroup = false;
+  inspector.scrollTop = 0;
   render();
   showRow(findRow(e.id, e.n));
 }
@@ -1035,7 +1057,22 @@ function handle(act, btn) {
       inspector.hidden = true;
       break;
     case 'event':
-      gotoEvent(index.events.find((e) => e.id === d.id));
+      gotoEvent(index.byId.get(d.id));
+      break;
+    case 'incidentEvent': {
+      const linked = index.byId.get(d.id);
+      if (linked && linked !== chosen) {
+        remember();
+        if (!hits.includes(linked)) context(linked);
+        else {
+          chips();
+          jumpItem(linked);
+        }
+      }
+      break;
+    }
+    case 'incidentCopy':
+      if (!isRaw() && chosen?.incident) send('copy', { text: incidentSummary(chosen) });
       break;
     case 'source': {
       const e = index.sources.get(n)?.[0];
@@ -1215,3 +1252,4 @@ for (const name of ['dragover', 'drop', 'dragleave'])
   });
 render();
 send('ready');
+updates.schedule();

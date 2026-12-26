@@ -1,4 +1,5 @@
-import { damageState, responsible } from './vehicles.js';
+import { damageState, sourceInfo } from './vehicles.js';
+import { isIncidentBoundary } from './incidents.js';
 const get = (s, re) => s.match(re)?.[1]?.trim() || '';
 const join = (...xs) => xs.filter(Boolean).join(' · ');
 const why = {
@@ -16,18 +17,93 @@ const why = {
 const model = (s) => s.replace(/_\d+$/, '');
 const display = (s) => model(s).replace(/_/g, ' ');
 const known = (id) => id && !/^(0+|unknown|<unknown>|none|null|invalid|-1)$/i.test(id);
+
+function instance(name, explicit, type) {
+  const suffix = name === type ? '' : get(name, /_(\d+)$/);
+  if (suffix && explicit && suffix !== explicit) return { 实例冲突: '是' };
+  return { 实体ID: explicit || suffix };
+}
+
+const partNames = new Map([
+  ['body', '机身'], ['nose', '机头'], ['tail', '机尾'], ['hull', '船体'], ['cockpit', '驾驶舱'],
+  ['wing_left', '左翼'], ['wing_right', '右翼'], ['left_wing', '左翼'], ['right_wing', '右翼'],
+]);
+
+// 严格要求三个同属该字段的有限分量；不能跨越下个字段借用 LocalExtents 或其他位置。
+const decimal = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`;
+const vector = new RegExp(`^(x:\\s*(${decimal}),\\s*y:\\s*(${decimal}),\\s*z:\\s*(${decimal}))(?=\\s*(?:,|\\]|$))`, 'i');
+function vectorAt(text, marker) {
+  const prefix = marker.exec(text);
+  if (!prefix) return;
+  const match = vector.exec(text.slice(prefix.index + prefix[0].length));
+  if (!match) return;
+  const magnitude = Math.hypot(Number(match[2]), Number(match[3]), Number(match[4]));
+  if (Number.isFinite(magnitude)) return { raw: match[1], magnitude };
+}
+
+// 撞击对象可能自带 [Zone: … State: …]，不能把它读成事故地点，或把方括号一起读成对象名。
+function collisionFields(s) {
+  const marker = /\bhitting\s+entity\s*:\s*/i.exec(s);
+  const outer = marker ? s.slice(0, marker.index) : s;
+  const hit = marker ? s.slice(marker.index + marker[0].length) : '';
+  const field = (text, key) => get(text, new RegExp(
+    `\\b${key}\\s*:\\s*(.*?)(?=\\b(?:Zone|State|PlayerPilot|Distance)\\s*:|[,\\[\\]]|$)`, 'i',
+  ));
+  const value = (v) => /^(?:<?unknown>?|-1)$/i.test(v) ? '未知' : v || '未记录';
+  const vehicle = get(outer, /for vehicle\s+['"]?([^'"\s,\[\]]+)/i);
+  const explicit = get(outer, /for vehicle\s+['"]?[^'"\s,\[\]]+['"]?\s*\[(\d+)\]/i);
+  const zone = field(outer, 'Zone');
+  const pilot = get(outer, /PlayerPilot:\s*(\w+)/i);
+  const entity = get(hit, /^(.*?)(?=\b(?:Zone|State|Distance)\s*:|[,\[\]]|$)/i).replace(/^['"]|['"]$/g, '');
+  const inner = get(hit, /\[\s*((?:Zone|State)\s*:[^\[\]]*)/i);
+  const part = field(outer, 'Part');
+  const collider = get(hit, /\bCollider\s*\[([^\[\]]*)\]/i);
+  const relative = vectorAt(hit, /\bRelative Vel:\s*/i);
+  const frame = get(hit, /\bLastFrameTime\s*\(ms\):\s*(\d+(?:\.\d+)?)(?=\s|$)/i);
+  return {
+    载具: model(vehicle),
+    ...instance(vehicle, explicit),
+    区域: zone,
+    地点: value(get(zone, /\(([^()]+)\)\s*$/) || zone),
+    玩家驾驶: pilot === '1' ? '是' : pilot === '0' ? '否' : pilot,
+    撞击实体: value(entity),
+    撞击对象区域: value(field(inner, 'Zone')),
+    撞击对象状态: value(field(inner, 'State')),
+    距离: get(s, /Distance:\s*([\d.-]+)/i),
+    撞击部位: part && (partNames.get(part.toLowerCase()) ?? value(part)),
+    部位原名: part,
+    相对速率: relative && `${relative.magnitude.toFixed(2)} m/s`,
+    相对速度向量: relative?.raw,
+    载具位置: vectorAt(outer, /\bPos:\s*/i)?.raw,
+    撞击位置: vectorAt(hit, /\bHit Pos:\s*/i)?.raw,
+    碰撞体ID: collider && value(field(collider, 'Id')),
+    碰撞体名称: collider && value(field(collider, 'Name')),
+    碰撞体物理类型: collider && value(field(collider, 'PhysType')),
+    碰撞体实体: collider && value(field(collider, 'Entity')),
+    碰撞体局部范围: vectorAt(collider, /\bLocalExtents:\s*/i)?.raw,
+    最后一帧耗时: frame && `${frame} ms`,
+  };
+}
+
 function combat(c) {
   const states = new Map(),
     bursts = new Map(),
     victims = new Map();
   const mine = (v) => !!v && (v === c.me || v === c.pid);
+  const boundaries = new Set(c.events.filter(isIncidentBoundary).map((e) => e.n));
   for (const l of c.lines) {
     const { tag, s, n, t } = l;
+    if (boundaries.has(n)) {
+      states.clear();
+      bursts.clear();
+      victims.clear();
+    }
     if (c.used.has(n)) continue;
     if (/^Vehicle (Destroyed|Destruction)$/.test(tag)) {
       const full = get(s, /Vehicle '([^']+)'/i),
         vehicle = get(s, /class '([^']+)'/) || model(full),
-        id = get(s, /Vehicle '[^']+'\s*\[(\d+)\]/i) || get(full, /_(\d+)$/);
+        ref = instance(full, get(s, /Vehicle '[^']+'\s*\[(\d+)\]/i), vehicle),
+        id = ref.实体ID;
       const level = s.match(/(?:destroy )?level\s*\[?(\d+)\]?\s*(?:->|to)\s*\[?(\d+)/i);
       const from = level?.[1],
         to = level?.[2],
@@ -46,6 +122,7 @@ function combat(c) {
         last.f.后等级 === to &&
         last.f.原因 === reason &&
         last.f.责任来源 === killer &&
+        last.f.责任人ID === killerId &&
         t >= last.t &&
         t - last.t < 2000
       ) {
@@ -62,7 +139,7 @@ function combat(c) {
         '',
         {
           载具: vehicle,
-          实体ID: id,
+          ...ref,
           区域: area,
           原因: reason,
           原因说明: detail,
@@ -73,12 +150,14 @@ function combat(c) {
           所有者ID: owner,
           驾驶员ID: driver,
           责任来源: killer,
+          ...sourceInfo(killer),
           责任人ID: killerId,
           标志: get(s, /flags \[(\d+)/),
           权限: get(s, /authority \[(\d+)/),
         },
         { mine: [killer, killerId, driver, owner].some(mine), label: '载具损毁', unit: '辆' },
       );
+      if (e.f.来源类别 === '安防网络') e.cats.push('犯罪与执法');
       states.set(id, e);
       const attribution = known(killerId) ? killerId : known(killer) ? killer : '';
       if (!attribution || !reason || !known(id)) continue;
@@ -96,29 +175,9 @@ function combat(c) {
         results.length === 1
           ? results[0]
           : results.map((key) => `${key} ${b.rows.filter((x) => x.f.损毁状态 === key).length} 辆`).join('，');
-      const who = responsible(e.f);
-      b.first.summary = join(detail, outcome, who && `来源：${who}`, `${t - b.first.t} 毫秒`);
+      b.first.summary = join(detail, outcome, `来源：${e.f.来源名称}`, `${t - b.first.t} 毫秒`);
     } else if (tag === 'FatalCollision' || /Fatal Collision occur?red for vehicle/i.test(s)) {
-      const vehicle = get(s, /for vehicle\s+['"]?([^'"\s,\]]+)/i),
-        pilot = get(s, /PlayerPilot:\s*(\w+)/i),
-        hit = get(s, /hitting entity:\s*([^,\]]+)/i),
-        zone = get(s, /Zone:\s*([^,\]]+)/i),
-        distance = get(s, /Distance:\s*([\d.-]+)/i);
-      c.add(
-        l,
-        'fatal',
-        '致命碰撞',
-        '致命碰撞',
-        join(display(vehicle), zone, hit),
-        {
-          载具: vehicle,
-          区域: zone,
-          玩家驾驶: pilot === '1' ? '是' : pilot === '0' ? '否' : pilot,
-          撞击实体: hit,
-          距离: distance,
-        },
-        { bad: true },
-      );
+      c.add(l, 'fatal', '致命碰撞', '致命碰撞', '', collisionFields(s), { bad: true });
     } else if (tag === '[ActorState] Dead' || /Actor Death|Actor Death Event|Actor Killed/i.test(tag)) {
       const victim = get(s, /Actor '([^']+)'/i),
         actorId = get(s, /Actor '[^']+'\s*\[(\d+)/i),
@@ -135,15 +194,19 @@ function combat(c) {
         武器: weapon,
         伤害类型: damage,
         区域: from,
+        原区域ID: get(s, /(?:from zone|in zone) '[^']+'\s*\[(\d+)\]/i),
+        原区域为损毁载具: /destroyed vehicle with detached interior/i.test(s) ? '是' : '',
         目标区域: to,
         自杀: suicide ? '是' : killer ? '否' : '未记录',
       };
       const prev = victims.get(victim);
-      if (victim && prev && t - prev.t < 1500 && (!killer || !prev.f.凶手 || killer === prev.f.凶手)) {
+      if (victim && prev && t >= prev.t && t - prev.t < 1500 &&
+          ['玩家ID', '凶手', '原区域ID', '区域'].every((k) => !f[k] || !prev.f[k] || f[k] === prev.f[k])) {
         c.link(prev, l);
         Object.assign(prev.f, Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== '未记录')));
-        prev.mine ||= mine(killer);
-        prev.text = join(victim, prev.f.凶手 && '来源：' + prev.f.凶手, prev.f.武器, from);
+        prev.mine ||= mine(killer) || mine(actorId);
+        prev.title = prev.f.自杀 === '是' ? '角色自杀' : prev.f.凶手 ? '角色击杀' : '角色死亡';
+        prev.text = join(victim, prev.f.凶手 && '来源：' + prev.f.凶手, prev.f.武器, prev.f.区域);
         continue;
       }
       const e = c.add(
@@ -171,7 +234,7 @@ function combat(c) {
         '载具控制',
         title,
         display(vehicle) || s.split('> ').at(-1).split(' [Team')[0],
-        { 载具: model(vehicle), 实体ID: id, 玩家ID: player, 动作: title },
+        { 载具: model(vehicle), ...instance(vehicle, id), 玩家ID: player, 动作: title },
         { mine: mine(player) || s.includes('Local client') },
       );
     } else if (tag === 'ActorAction_ResetActionState') {
