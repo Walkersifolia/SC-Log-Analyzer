@@ -41,7 +41,7 @@ function readPreferences() {
 export function createUpdatePanel(send, notify, openPanel) {
   const badge = document.querySelector('#about');
   const dialog = document.querySelector('#menu');
-  let state = { phase: 'idle', message: '可从 GitHub 检查正式版本。' };
+  let state = { phase: 'idle', message: '软件更新' };
   let panel;
   let dismissed = false;
   let pending = false;
@@ -78,7 +78,7 @@ export function createUpdatePanel(send, notify, openPanel) {
     item('#updateWarning').textContent = warning;
     item('#releaseInfo').hidden = !(offer || phase === 'current');
     item('#releaseVersion').textContent = `v${version} 更新内容`;
-    item('#installed').textContent = state.current ? `当前版本 v${state.current}` : '';
+    item('#installed').textContent = state.current && dialog.dataset.name === 'release' ? `当前版本 v${state.current}` : '';
     item('#releaseNotes').replaceChildren(...(offer || phase === 'current' ? releaseLines(state.notes) : []).map((line) => {
       const el = document.createElement(line.tag);
       el.textContent = line.text;
@@ -119,14 +119,13 @@ export function createUpdatePanel(send, notify, openPanel) {
         <article tabindex="0" id="releaseNotes" aria-label="GitHub 发布说明"></article>
       </div>
       <p id="manualOnly" hidden></p>
-      <div id="confirmTarget" hidden><p>点击「更新并重启」后将下载并验证新版，只替换下面这份程序，然后从原位置重启。</p><code id="targetPath"></code></div>
+      <div id="confirmTarget" hidden><p>更新后将从原位置重启：</p><code id="targetPath"></code></div>
       <progress max="100" aria-label="下载进度" hidden></progress>
       <div class="update-actions">
         ${action('install', '更新并重启', true)}${action('page', '查看发布页')}${action('check', '立即检查')}
         ${action('cancel', '取消下载')}${action('later', '稍后')}${action('skip', '跳过该版本')}
       </div>
-      <label><input type="checkbox" id="autoCheck">启动时自动检查新版本</label>
-      <p>每 24 小时最多自动检查一次。仅从 GitHub 读取版本和发布说明，不上传日志、路径或身份信息。</p>`;
+      <label><input type="checkbox" id="autoCheck">启动时自动检查新版本（每天最多一次）</label>`;
     panel.onchange = (e) => {
       if (e.target.id !== 'autoCheck') return;
       if (!save({ enabled: e.target.checked })) {

@@ -167,11 +167,10 @@ bridge.addEventListener('message', ({ data: m }) => {
         'notices',
         title(`SC 日志分析器 · v${m.version}`) +
           '<section id="updates" aria-label="软件更新"></section>' +
-          '<details class="licenses"><summary>项目许可与第三方声明</summary><pre class="rawcopy" tabindex="0"></pre></details>',
-        680,
+          '<p class="license">许可证：MIT</p>',
+        568,
       );
       updates.mount(menu.querySelector('#updates'));
-      menu.querySelector('pre').textContent = m.text;
       break;
     case 'update':
       updates.receive(m);

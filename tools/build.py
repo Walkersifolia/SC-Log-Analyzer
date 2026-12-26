@@ -28,7 +28,7 @@ def embed_notices():
         f'microsoft.netcore.app.runtime.win-x64/{runtime_version}': ['LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT'],
         webview: ['LICENSE.txt', 'NOTICE.txt'],
     }
-    sections = [(root / name).read_text(encoding='utf-8') for name in ('LICENSE', 'THIRD_PARTY.md')]
+    sections = [(root / 'LICENSE').read_text(encoding='utf-8')]
     for package, names in packages.items():
         folder = next(Path(p) / package for p in assets['packageFolders'] if (Path(p) / package).is_dir())
         for name in names:

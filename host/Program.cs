@@ -137,12 +137,7 @@ internal sealed class Viewer : Form
                 case "cancelUpdate": updates.Cancel(); break;
                 case "releasePage": updates.OpenPage(); break;
                 case "notices":
-                    var assembly = Assembly.GetExecutingAssembly();
-                    using (var notices = new StreamReader(assembly.GetManifestResourceStream("notices.txt")!))
-                    {
-                        var version = assembly.GetName().Version?.ToString(3);
-                        Post(new { type = "notices", version, text = notices.ReadToEnd() });
-                    }
+                    Post(new { type = "notices", version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) });
                     break;
                 case "appearance":
                     ApplyAppearance(Arg("theme") == "light");

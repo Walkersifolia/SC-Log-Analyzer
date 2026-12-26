@@ -1527,15 +1527,10 @@ dialog {
   width: 410px;
   overflow: auto;
 }
-dialog[data-name='notices'] pre {
-  max-height: 40vh;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-.licenses {
-  border-top: 1px solid var(--edge);
-  padding-top: 6px;
-  margin-top: 14px;
+dialog .license {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
 }
 #updates {
   background: var(--surface);
