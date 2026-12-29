@@ -17,6 +17,10 @@ const q = $('#q'),
 const bridge = window.chrome.webview,
   worker = new Worker('./worker.js', { type: 'module' });
 const send = (cmd, extra = {}) => bridge.postMessage({ cmd, ...extra });
+const root = document.documentElement;
+const foldedCategories = new Set((root.dataset.foldedCategories || '').split('|').filter(Boolean));
+const defaultFont = 13, minFont = 11, maxFont = 17;
+let fontSize = parseInt(root.style.fontSize) || defaultFont;
 const allCats = Object.values(categories).flat();
 const glyph = new Map(allCats.map((k, i) => [k, catIcons[i]]));
 const colors = [
@@ -293,7 +297,14 @@ function detectTail() {
     unread();
   }
 }
-list.addEventListener('wheel', () => requestAnimationFrame(detectTail));
+list.addEventListener('wheel', (ev) => {
+  if (!ev.ctrlKey) requestAnimationFrame(detectTail);
+});
+document.addEventListener('wheel', (ev) => {
+  if (!ev.ctrlKey || !ev.deltaY) return;
+  ev.preventDefault();
+  changeFont(-Math.sign(ev.deltaY));
+}, { passive: false });
 list.addEventListener('pointerdown', () => {
   followTail = false;
 });
@@ -339,17 +350,17 @@ function sidebar() {
   );
   const fast = `<div class="fast">${button('mine', 'user', '与我有关', `title="仅与我有关" class="${state.mine ? 'on' : ''}"`)}${button('bad', 'warning', '仅异常', `class="${state.bad ? 'on' : ''}"`)}</div>`;
   const cats = Object.entries(categories)
-    .map(
-      ([name, names]) =>
-        `<div class="catgroup">${name}</div>` +
-        names
-          .map((cat) => {
-            const count = index.counts.get(cat) || 0,
-              on = state.cats?.has(cat);
-            return `<button class="cat${on ? ' on' : ''}${count ? '' : ' zero'}" aria-pressed="${!!on}" data-act="cat" data-cat="${cat}">${icon(glyph.get(cat))}${cat}<small>${fmt(count)}</small></button>`;
-          })
-          .join(''),
-    )
+    .map(([name, names]) => {
+      const selected = names.filter(cat => state.cats?.has(cat)).length;
+      const heading = `<button class="catgroup" data-act="categoryGroup" data-group="${name}" aria-expanded="${!foldedCategories.has(name)}">
+        ${icon('down')}${name}${selected ? `<small>已选 ${selected}</small>` : ''}</button>`;
+      const items = names.map((cat) => {
+        const count = index.counts.get(cat) || 0,
+          on = state.cats?.has(cat);
+        return `<button class="cat${on ? ' on' : ''}${count ? '' : ' zero'}" aria-pressed="${!!on}" data-act="cat" data-cat="${cat}">${icon(glyph.get(cat))}${cat}<small>${fmt(count)}</small></button>`;
+      });
+      return `${heading}<div class="catitems">${items.join('')}</div>`;
+    })
     .join('');
   side.innerHTML =
     `<div class="cattop flex"><h3>事件分类</h3><span class="grow"></span>${button('none', '', '清空', 'class="ghost"')}</div>` +
@@ -461,9 +472,36 @@ function rebuild() {
     collapsed,
     !!(state.q || state.filters.length || state.from || state.to || state.context),
   );
-  unit = isRaw() ? 28 : parseInt(getComputedStyle(document.documentElement).getPropertyValue('--row'));
-  $('#spacer').style.height = rows.length * unit + 'px';
+  sizeRows();
   draw();
+}
+function sizeRows() {
+  const base = isRaw() ? 28 : parseInt(getComputedStyle(root).getPropertyValue('--event-height'));
+  unit = Math.round(base * fontSize / defaultFont);
+  list.style.setProperty('--row', unit + 'px');
+  $('#spacer').style.height = rows.length * unit + 'px';
+}
+function applyFont() {
+  root.style.fontSize = fontSize + 'px';
+  $('#fontSize').textContent = `字号 ${fontSize}`;
+  $('#fontSize').setAttribute('aria-label', `当前字号 ${fontSize}，点击恢复默认字号 ${defaultFont}`);
+  $('[data-act="font"][data-step="-1"]').disabled = fontSize === minFont;
+  $('[data-act="font"][data-step="1"]').disabled = fontSize === maxFont;
+}
+function changeFont(step) {
+  const nextSize = step ? Math.max(minFont, Math.min(maxFont, fontSize + step)) : defaultFont;
+  if (nextSize === fontSize) return;
+  // 字号改变时只重排可见行，保留筛选、选中事件、详情展开状态和阅读位置。
+  const first = list.scrollTop / unit;
+  const selected = sel() ? findRow(sel().id, sel().n) : -1;
+  const visible = selected >= first && selected + 1 <= first + list.clientHeight / unit;
+  fontSize = nextSize;
+  applyFont();
+  sizeRows();
+  list.scrollTop = first * unit;
+  if (visible) showRow(selected, false);
+  else draw();
+  localStorage.setItem('sc-logbook.fontSize', root.style.fontSize);
 }
 const typeIcons = {
   quit: 'end',
@@ -972,6 +1010,20 @@ function handle(act, btn) {
   )
     back(true);
   switch (act) {
+    case 'font':
+      changeFont(Number(d.step));
+      break;
+    case 'categoryGroup': {
+      const expand = foldedCategories.has(d.group);
+      if (expand) foldedCategories.delete(d.group);
+      else foldedCategories.add(d.group);
+      for (const group of $$('.catgroup')) {
+        if (group.dataset.group === d.group) group.setAttribute('aria-expanded', String(expand));
+      }
+      root.dataset.foldedCategories = [...foldedCategories].join('|');
+      localStorage.setItem('sc-logbook.foldedCategories', root.dataset.foldedCategories);
+      break;
+    }
     case 'notices':
       send('notices');
       break;
@@ -1250,6 +1302,11 @@ menu.onchange = (e) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.isComposing) return;
   const k = ev.key.toLowerCase();
+  if (ev.ctrlKey && !ev.altKey && ['+', '=', '-', '0'].includes(k)) {
+    ev.preventDefault();
+    changeFont(k === '0' ? 0 : k === '-' ? -1 : 1);
+    return;
+  }
   if (menu.open) {
     if (k === 'escape') {
       menu.close();
@@ -1303,6 +1360,7 @@ for (const name of ['dragover', 'drop', 'dragleave'])
       bridge.postMessageWithAdditionalObjects({ cmd: 'drop' }, [ev.dataTransfer.files[0]]);
     }
   });
+applyFont();
 render();
 send('ready');
 updates.schedule();

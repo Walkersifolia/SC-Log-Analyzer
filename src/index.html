@@ -82,8 +82,13 @@
       <aside id="inspector"></aside>
     </main>
     <footer>
-      <span id="status"></span><span id="size"></span><span class="grow"></span
-      ><span class="wideOnly">F3　下一个</span><button data-act="goto">Ctrl G　跳至行</button
+      <span id="status"></span><span id="size"></span><span class="grow"></span>
+      <div class="font-controls" role="group" aria-label="字号">
+        <button data-act="font" data-step="-1" aria-label="减小字号" title="减小字号 · Ctrl + 减号">−</button>
+        <button data-act="font" data-step="0" id="fontSize" aria-live="polite" title="恢复默认字号 · Ctrl + 0&#10;按住 Ctrl 滚动鼠标滚轮可调整字号"></button>
+        <button data-act="font" data-step="1" aria-label="增大字号" title="增大字号 · Ctrl + 加号">+</button>
+      </div>
+      <span class="wideOnly">F3　下一个</span><button data-act="goto">Ctrl G　跳至行</button
       ><span class="largeOnly">Esc　返回</span>
       <button data-act="notices" id="about" title="版本、更新与许可 · F1">关于</button>
     </footer>

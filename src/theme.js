@@ -5,8 +5,10 @@
   root.dataset.theme = 'dark';
   try {
     if (localStorage.getItem(key) === 'light') root.dataset.theme = 'light';
+    root.style.fontSize = localStorage.getItem('sc-logbook.fontSize') || '';
+    root.dataset.foldedCategories = localStorage.getItem('sc-logbook.foldedCategories') || '';
   } catch (error) {
-    console.warn('无法读取主题偏好', error);
+    console.warn('无法读取显示偏好', error);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
