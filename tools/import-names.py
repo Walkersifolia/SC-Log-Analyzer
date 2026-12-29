@@ -108,12 +108,48 @@ def grouped(data):
     return sorted([' '.join(sorted(ids)), *pair] for pair, ids in names.items())
 
 
+def write_commodities(zh, en, source):
+    # ResourceType.__ref is the shop's resourceGUID, not the cargo box entity GUID.
+    rows = []
+    for line in source:
+        match = re.match(r'<ResourceType\.([^\s]+)\s+.*?displayName="@?([^"]*)".*?__ref="([^"]+)"', line)
+        if not match:
+            continue
+        resource, label, guid = match.groups()
+        key = label.lower()
+        english = en.get(key, '').strip()
+        if key.startswith('loc_') or '<' in english:
+            english = ''
+        name = next((s.strip() for s in zh.get(key, '').split(r'\n') if han.search(s)), '')
+        if english and name.lower().endswith(english.lower()):
+            name = name[:-len(english)].strip()
+        # 部分汉化把英文拼在中文后面，且英文拼法和英文表不同。
+        name = re.sub(r'(?<=[\u3400-\u9fff])[A-Z][a-z]+(?: [A-Za-z]+)*$', '', name)
+        rows.append([guid.lower(), resource, name, english])
+    dest = root / 'src' / 'commodity-data.js'
+    with dest.open('w', encoding='utf-8', newline='\n') as out:
+        out.write('// tools/import-names.py --commodities：资源 GUID、ResourceType、中文名、英文名。\nexport default [\n')
+        for row in sorted(rows, key=lambda r: r[1]):
+            out.write('  ' + json.dumps(row, ensure_ascii=False, separators=(',', ':')) + ',\n')
+        out.write('];\n')
+    print(f'货物资源：{len(rows)} 项，中文词条：{sum(bool(r[2]) for r in rows)} 项。')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ('chinese', 'english', 'index'):
         parser.add_argument(field, type=Path)
+    parser.add_argument('--commodities', action='store_true', help='从 Game2.xml 或其中的 ResourceType 行（- 表示标准输入）生成货物表')
     args = parser.parse_args()
     zh, en = language(args.chinese), language(args.english)
+    if args.commodities:
+        if str(args.index) == '-':
+            import sys
+            write_commodities(zh, en, sys.stdin)
+        else:
+            with args.index.open(encoding='utf-8') as source:
+                write_commodities(zh, en, source)
+        return
     groups = collect(zh, en, args.index)
     if any(len(group) < minimum for group, minimum in zip(groups, (900, 1200, 30))):
         raise ValueError('Incomplete source data')

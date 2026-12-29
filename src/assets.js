@@ -47,6 +47,7 @@ function inventory(c) {
     active = new Map(),
     pendingLocations = new Map(),
     byRank = new Map(),
+    drops = new Map(),
     locations = new Map();
   const actions = [];
   let grid = 0,
@@ -154,15 +155,17 @@ function inventory(c) {
       continue;
     }
     if (tag === 'Inventory Drop From Container') {
-      c.add(
+      const rank = read(s, /at \[([^\]]+)\]/);
+      const drop = c.add(
         l,
         'drop',
         '物品操作',
         '尝试丢弃',
         '从容器拖到地面',
-        { 玩家: player, 物品ID: read(s, /item \[(\d+)/), 目标: '地面', 结果: '已请求' },
+        { 玩家: player, 物品ID: read(s, /item \[(\d+)/), 来源格位: rank, 目标: '地面', 结果: '已请求' },
         { mine: player === c.me },
       );
+      if (rank) drops.set(key(player, rank), drop);
       continue;
     }
     if (
@@ -208,6 +211,7 @@ function inventory(c) {
     }
     c.link(e, l);
     const f = e.f;
+    f.玩家ID ||= read(s, /(?:for|by) '[^']*'\s*\[(\d+)\]/i);
     if (tag === 'Inventory Mgmt Request Process') {
       active.set(player, e);
       process = e;
@@ -216,8 +220,10 @@ function inventory(c) {
       f.装备槽 = field(s, 'Port');
       f.槽位 = slots(f.装备槽);
       f.物品类名 = field(s, 'Class');
+      f.来源容器 ||= valid(field(s, 'Inventory'));
       const rank = field(s, 'Rank'),
         quick = byRank.get(rank);
+      f.来源格位 = rank;
       if (quick && t - quick.t < 3000) {
         f.方式 = '快速装备';
         c.link(e, quick);
@@ -226,15 +232,50 @@ function inventory(c) {
     }
     if (tag === 'StoreItem') {
       f.物品类名 = field(s, 'Class');
-      if (store && t - store.t < 2000 && store.s.includes(f.物品类名)) {
+      f.目标格位 = field(s, 'Rank');
+      const entity = read(s, /\bstore '([^']+)'/i);
+      f.物品ID = read(s, /\bstore '[^']+'\s*\[(\d+)\]/i) || f.物品ID;
+      f.目标容器 ||= valid(field(s, 'Inventory'));
+      if (store && entity && t - store.t < 2000 && store.s.includes(`Entity[${entity} - Class(`)) {
         c.link(e, store);
-        f.目标容器 = field(store.s, 'Inventory');
+        const target = valid(field(store.s, 'Inventory'));
+        if (!target.includes(':ClientOnly:')) f.目标容器 ||= target;
         store = null;
       }
     }
+    // 存入库存时完成消息经常是 Item[0]，实体号在提交请求的 StoredEntity 里。
+    if (tag === 'Add Inventory Management Move' && f.操作 === '存放') {
+      const entity = field(s, 'StoredEntity');
+      if (entity !== field(s, 'ItemClass')) f.物品ID = read(entity, /_(\d+)$/);
+    }
+    if (tag === 'UnstowPendingEntities')
+      f.物品ID ||= read(s, /finalized spawn of '[^']+'\s*\[(\d+)\]/i);
     if (f.结果 === '等待中') {
-      f.来源容器 ||= valid(field(s, 'Source ?Inventory'));
-      f.目标容器 ||= valid(field(s, 'Target ?Inventory'));
+      const from = valid(field(s, 'Source ?Inventory')), to = valid(field(s, 'Target ?Inventory'));
+      // 存放的预操作可能把目的地写作 SourceInventory，正式入队才给出移动方向。
+      if (tag === 'Inventory Mgmt Request Queued') {
+        f.来源格位 ||= read(s, /\bSource\[[^\]]*\]\s+amount\[\d+\]\s+rank\[([^\]]+)\]/i);
+        f.目标格位 ||= read(s, /\bTarget\[[^\]]*\]\s+amount\[\d+\]\s+rank\[([^\]]+)\]/i);
+        if (from || to) {
+          f.来源容器 = from;
+          f.目标容器 = to;
+        }
+        if (f.操作 === '丢弃' && f.来源格位) {
+          const slot = key(player, f.来源格位);
+          const drop = drops.get(slot);
+          if (drop?.t === e.t) {
+            drop.f.物品类名 = f.物品类名 || field(s, 'Source');
+            drop.f.请求编号 = id;
+            drop.f.来源容器 = from;
+            e.dropLine = drop.n;
+            drop.requestLine = e.n;
+          }
+          drops.delete(slot);
+        }
+      } else {
+        if (f.操作 !== '存放') f.来源容器 ||= from;
+        f.目标容器 ||= to;
+      }
       // 批量移动的 ItemClass[[A] [B] ] 是一个请求，不是名称为「[A」的单件物品。
       if (!f.物品类名) {
         const batch = s.match(/\bItemClass\s*\[((?:\s*\[[^\[\]]+\])+\s*)\]/i)?.[1];
@@ -252,13 +293,54 @@ function inventory(c) {
     }
     const result = field(s, 'Result');
     if (result) {
+      e.resultAt = t;
       e.bad = !/^(succeed|success|ok)$/i.test(result);
       f.结果 = e.bad ? '失败' : '成功';
       f.返回值 = result;
       const item = field(s, 'Item');
-      if (item && item !== '0') f.物品ID = item;
+      if (item && !/^(?:0+|none|null|invalid)$/i.test(item)) {
+        if (f.物品ID && f.物品ID !== item) f.回执物品ID = item;
+        else f.物品ID = item;
+      }
       const elapsed = field(s, 'Elapsed');
       if (elapsed) f.耗时 = Number(elapsed).toFixed(3) + ' 秒';
+    }
+  }
+  // 只给同一实体补齐名称，不用名称或库存格位反推单件编号。
+  const classes = new Map();
+  for (const { f } of actions) {
+    const id = f.物品ID, name = f.物品类名;
+    if (!id || /^0+$/.test(id) || !name || name.includes(' / ')) continue;
+    classes.set(id, !classes.has(id) || classes.get(id) === name ? name : null);
+  }
+  for (const e of c.events) {
+    if (e.kind !== 'pickup' && e.kind !== 'drop') continue;
+    const name = e.f.物品类名 || classes.get(e.f.物品ID);
+    if (name) {
+      e.f.物品类名 = e.f.物品 = name;
+      e.text = join(name, e.text);
+    }
+  }
+  // Rank 是库存格位，不是永久物品号。仅提示同容器、同格位的前后操作，不合并实体。
+  const occupied = new Map();
+  for (const e of actions) {
+    const f = e.f;
+    if (f.操作 === '查询') continue;
+    const at = (bag, rank) => bag && rank && `${f.玩家}|${bag}|${rank}`;
+    const from = at(f.来源容器, f.来源格位), to = at(f.目标容器, f.目标格位);
+    const prior = occupied.get(from);
+    // Store 的 Source 是空格位，amount[0] 并不表示没存东西。
+    const single = f.物品类名 && !f.物品类名.includes(' / ') &&
+      (f.操作 === '存放' || (['移动', '交互', '丢弃'].includes(f.操作) && f.数量 === '1'));
+    if (single && prior && prior.resultAt <= e.t && prior.f.物品类名 === f.物品类名) {
+      e.fromSlotLine = prior.n;
+      prior.toSlotLine = e.n;
+    }
+    if (f.结果 === '失败') continue;
+    if (from) occupied.delete(from);
+    if (to) {
+      if (single && f.结果 === '成功') occupied.set(to, e);
+      else occupied.delete(to);
     }
   }
   let prev;
@@ -268,7 +350,7 @@ function inventory(c) {
     f.物品 = f.物品类名;
     e.title =
       op === '交互' && f.装备槽 ? f.方式 || '装备' : op === '查询' ? (f.地点 ? '地点库存' : '查询库存') : op;
-    const pair = [container(f.来源容器), container(f.目标容器)].filter(Boolean).join(' → ');
+    const pair = [container(f.来源容器), f.操作 === '丢弃' ? '地面' : container(f.目标容器)].filter(Boolean).join(' → ');
     const desc =
       op === '堆叠'
         ? `来源 ${f.数量 || '—'}，目标 ${f.目标数量 || '—'}`

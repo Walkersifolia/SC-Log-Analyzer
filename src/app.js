@@ -539,7 +539,7 @@ function rowHtml(r, i) {
   const more =
     !step &&
     !isGroup &&
-    (e.kind === 'fatal' || e.kind === 'death' || e.kind === 'shop' ||
+    (e.kind === 'fatal' || e.kind === 'death' || e.kind === 'shop' || e.kind === 'commodity' ||
       (e.kind === 'inventory' && e.f.操作 !== '查询') ||
       e.kind === 'route' ||
       txt.length > 49);
@@ -577,11 +577,12 @@ narrow.addEventListener('change', () => {
 });
 inspector.hidden = narrow.matches;
 function expandedDetails() {
-  return [...inspector.querySelectorAll('details')].map((el) => el.open);
+  return new Map([...inspector.querySelectorAll('details')].map((el, i) => [el.dataset.section || i, el.open]));
 }
 function restoreDetails(expanded) {
   inspector.querySelectorAll('details').forEach((el, i) => {
-    if (expanded[i] !== undefined) el.open = expanded[i];
+    const key = el.dataset.section || i;
+    if (expanded.has(key)) el.open = expanded.get(key);
   });
 }
 function details() {

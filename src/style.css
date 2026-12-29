@@ -768,11 +768,11 @@ main {
   min-height: 26px;
   width: 23px;
 }
-.fold:hover {
+.row .fold:hover {
   color: var(--accent);
   background: var(--control-hover);
 }
-.fold svg {
+.row .fold svg {
   width: 14px;
 }
 .node {
@@ -1173,6 +1173,53 @@ footer button {
 }
 .segment:last-child {
   border-bottom: none;
+}
+.segment.fold {
+  padding: 0;
+}
+.segment.fold[open] {
+  padding-bottom: 12px;
+}
+.segment.fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  padding: 12px 0;
+  font-weight: 600;
+}
+.fold > summary:hover {
+  color: var(--text);
+}
+.fold > summary svg {
+  width: 15px;
+  color: var(--quiet);
+}
+.fold[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+.trail-note {
+  color: var(--accent);
+  margin: 0 0 5px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.jump.trail {
+  align-items: baseline;
+  white-space: normal;
+  line-height: 1.5;
+}
+.jump.trail span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jump.trail svg {
+  align-self: center;
+  color: var(--quiet);
+}
+.jump.trail.on {
+  color: var(--accent);
 }
 .segment h3,
 .segment .heading {

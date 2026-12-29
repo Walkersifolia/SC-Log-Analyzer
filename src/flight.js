@@ -274,8 +274,16 @@ export function flight(c) {
   const planning = new Map(),
     journeys = new Map(),
     aborts = new Map();
-  let lastRoute, carriage;
+  let lastRoute, carriage, sectionStart = 0;
+  const boundaries = new Set(c.events.filter(isIncidentBoundary).map(e => e.n));
   for (const l of c.lines) {
+    if (boundaries.has(l.n)) {
+      sectionStart = l.n;
+      lastRoute = null;
+      journeys.clear();
+      planning.clear();
+      aborts.clear();
+    }
     if (c.used.has(l.n)) continue;
     const { s, tag, n, t } = l;
     if (
@@ -368,10 +376,9 @@ export function flight(c) {
       lastRoute = null;
       planning.clear();
     } else if (tag.startsWith('Quantum Drive Arrived')) {
-      const source = c.events
-        .filter((x) => x.kind === 'control' && x.f.实体ID === id && x.n < n && x.mine)
-        .at(-1);
-      const who = source?.title === '取得控制权' ? '本人控制' : '未确认';
+      const source = known(id) && c.events.findLast(x =>
+        x.kind === 'control' && x.f.实体ID === id && x.n > sectionStart && x.n < n);
+      const who = source?.mine && source.title === '取得控制权' ? '本人控制' : '未确认';
       route(
         'arrive',
         '量子到达',

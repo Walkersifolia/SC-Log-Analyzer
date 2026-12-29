@@ -168,6 +168,11 @@ function totals(c) {
         .filter(Boolean),
     ).size || '未记录';
   f.购物成功 = pick('shop').filter((e) => e.f.结果 === '成功').length;
+  const cargo = pick('commodity');
+  if (cargo.length) {
+    f.货物买入请求 = cargo.filter(e => e.f.操作 === '买入').length;
+    f.货物卖出请求 = cargo.filter(e => e.f.操作 === '卖出').length;
+  }
   f.本人造成软死亡 = c.me
     ? vehicles.filter((e) => (own(e.f.责任来源) || own(e.f.责任人ID)) && e.f.后等级 === '1').length
     : '未记录';

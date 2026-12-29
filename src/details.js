@@ -5,6 +5,8 @@ const head = (text, key, extra = '') =>
   `<div class="section-title">${icon(key)}<h2>${text}</h2><span class="grow"></span>${extra}${button('hide', 'x', '', 'class="ghost" title="收起侧栏"')}</div>`;
 const block = (name, svg, html, extra = '') =>
   `<div class="segment"><div class="heading"><h3>${icon(svg)}${esc(name)}</h3><span class="grow"></span>${extra}</div>${html}</div>`;
+const fold = (key, name, svg, html, open = false) =>
+  `<details class="segment fold" data-section="${key}"${open ? ' open' : ''}><summary>${icon(svg)}${esc(name)}<span class="grow"></span>${icon('down')}</summary>${html}</details>`;
 const eventBtn = (e, body, attrs = 'class="jump"') =>
   `<button data-act="event" data-id="${esc(e.id)}" ${attrs}>${body}</button>`;
 const kv = (key, value, k = '', words = []) =>
@@ -15,6 +17,15 @@ const kv = (key, value, k = '', words = []) =>
   `</div>`;
 const metrics = (items) =>
   `<div class="stats">${items.map(([k, v]) => `<div><strong>${esc(v ?? '—')}</strong><small>${esc(k)}</small></div>`).join('')}</div>`;
+function battle(f) {
+  if (!Number(f.载具损毁) || f.本人击毁载具 == null) return '';
+  return block('本人战果', 'target', metrics([
+    ['击毁', f.本人击毁载具], ['仅击瘫', f.本人仅击瘫], ['载具损失', f.本人载具损失],
+  ]) + `<details class="raw-fields" data-section="combat"><summary>战果明细</summary>
+    ${kv('直接击毁', f.其中直接击毁)}${kv('瘫痪后击毁', f.其中瘫痪后击毁)}
+    ${kv('角色击杀', f.击杀)}
+    <p class="subtle">按载具去重。战果只计明确归属本人的战斗损毁；损失计本人驾驶或拥有的载具解体。角色击杀另计。</p></details>`);
+}
 function overview({ index, when, time }) {
   const { events, lines } = index;
   const stats = events.findLast((e) => e.kind === 'statistics');
@@ -102,6 +113,7 @@ function overview({ index, when, time }) {
     overview +
     summary +
     person +
+    battle(f) +
     performance +
     jumps +
     (hw
@@ -140,6 +152,110 @@ function hist(e) {
       .join(''),
   );
 }
+function historyRows(events, selected, time, count, describe) {
+  const earlier = events.length - count;
+  return (earlier > 0 ? button('more', 'up', `查看更早的 ${earlier} 条`, 'class="ghost"') : '') +
+    events.slice(-count).map(x => {
+      const current = x === selected, label = describe(x);
+      const target = current ? `data-act="locate" data-n="${x.n}"` : `data-act="event" data-id="${esc(x.id)}"`;
+      return `<button ${target} class="jump trail${current ? ' on' : ''}" title="${current ? '查看当前事件原文' : esc(label)}">
+        <time>${time(x.t).slice(0, 8)}</time><span>${esc(label)}</span>${icon(current ? 'code' : 'right')}</button>`;
+    }).join('');
+}
+
+function destination(f) {
+  if (f.操作 === '丢弃') return '地面';
+  if (f.装备槽) return f.槽位说明 || f.槽位 || f.装备槽;
+  const target = f.目标容器;
+  if (!target) return '';
+  if (target.includes(':Location:')) return f.地点 ? `${f.地点}库存` : '地点库存';
+  if (target.includes(':Container:')) return '容器（未记录名称）';
+  if (target.includes(':ClientOnly:')) return '';
+  return target;
+}
+function itemHistory(e, index, time, limit) {
+  const operation = x => x.kind === 'pickup' || x.kind === 'drop' ||
+    (x.kind === 'inventory' && x.f.操作 !== '查询');
+  if (!operation(e)) return '';
+  const { 物品ID: id, 物品类名: model, 玩家: player } = e.f;
+  if (model?.includes(' / ')) return '<div class="segment subtle">批量操作，无法逐件确认去向。</div>';
+  const identified = id && !/^0+$/.test(id);
+  if (!identified && !model) return '';
+  const rows = index.events.filter(x => x.meta.会话 === e.meta.会话 && operation(x));
+  const sameItem = x => identified && x.f.物品ID === id && (!model || !x.f.物品类名 || x.f.物品类名 === model);
+  const exact = rows.filter(sameItem);
+  const linked = new Set(), slots = new Set();
+  for (const x of exact.length ? exact : [e]) {
+    if (x.dropLine) linked.add(x.dropLine);
+    if (x.requestLine) linked.add(x.requestLine);
+    if (x.fromSlotLine) slots.add(x.fromSlotLine);
+    if (x.toSlotLine) slots.add(x.toSlotLine);
+  }
+  const rest = rows.filter(x => x !== e && !sameItem(x));
+  const sameRequest = rest.filter(x => linked.has(x.n));
+  const sameSlot = rest.filter(x => slots.has(x.n) && !linked.has(x.n));
+  const similar = model ? rest.filter(x => !slots.has(x.n) && !linked.has(x.n) &&
+    model === x.f.物品类名 && (!player || !x.f.玩家 || player === x.f.玩家)) : [];
+  const describe = x => {
+    const dest = destination(x.f);
+    const status = x.f.结果 === '等待中' ? '未见回执' : x.f.结果;
+    return [x.title + (dest ? ` → ${dest}` : ''), status].filter(Boolean).join(' · ');
+  };
+  let result = '';
+  if (exact.length) {
+    const confirmed = exact.filter(x => x.f.结果 === '成功')
+      .sort((a, b) => a.resultAt - b.resultAt).at(-1);
+    const latest = exact.at(-1);
+    const dest = confirmed && ['交互', '存放', '移动', '丢弃'].includes(confirmed.f.操作) && destination(confirmed.f);
+    const summary = dest ? `最后确认：${dest}（${time(confirmed.resultAt).slice(0, 8)}）`
+      : confirmed ? `${confirmed.title}成功，未记录单件去向` : '没有可确认的去向';
+    const note = latest.f.结果 !== '成功' && !latest.requestLine
+      ? `<div class="subtle">最近一次${esc(latest.title)}${latest.f.结果 === '失败' ? '失败' : '未见成功回执'}，不能据此认定丢失。</div>` : '';
+    result = fold('item', `物品去向 · ${exact.length} 条`, 'box',
+      `<p class="trail-note">${esc(summary)}</p>${note}` + historyRows(exact, e, time, limit, describe), true);
+  } else {
+    result = '<div class="segment subtle">没有单件编号，不能确认这件物品之后的去向。</div>';
+  }
+  if (sameRequest.length) result += fold('drop', '同次丢弃操作', 'link',
+    '<p class="subtle">按拖出时的库存格位关联，未将两条记录视为同一实体。</p>' +
+    historyRows(sameRequest, e, time, limit, describe), true);
+  if (sameSlot.length) result += fold('slot', `同格位线索 · ${sameSlot.length} 条`, 'link',
+    '<p class="subtle">同一容器和格位、型号相同，但单件编号不一致或缺失，未合并去向。</p>' +
+    historyRows(sameSlot, e, time, limit, describe));
+  if (similar.length) {
+    result += fold('similar', `同型号操作 · ${similar.length} 条`, 'stack',
+      '<p class="subtle">仅型号相同，不能认定是同一件物品。</p>' +
+      historyRows(similar, e, time, limit, describe), !identified && !sameSlot.length);
+  }
+  return result;
+}
+
+function shipHistory(e, index, time, limit) {
+  if (!e.vehicleKey) return '';
+  const rows = index.events.filter(x => x.vehicleKey === e.vehicleKey);
+  if (rows.length < 2) return '';
+  const describe = x => {
+    const f = x.f;
+    if (x.kind === 'destroy') return [f.损毁状态, f.原因说明].filter(Boolean).join(' · ');
+    if (x.kind === 'death') return '同船角色死亡';
+    if (x.kind === 'control') return (x.mine ? '本人' : '') + x.title;
+    if (x.kind === 'arrive') return [x.title, f.归属].filter(Boolean).join(' · ');
+    if (x.kind === 'loadout') return [x.title, f.安装数量 && `安装 ${f.安装数量}`, f.拆卸数量 && `拆卸 ${f.拆卸数量}`].filter(Boolean).join(' · ');
+    return [x.title, f.目标 || f.地点 || f.原因说明 || f.量子状态].filter(Boolean).join(' · ');
+  };
+  const model = rows.find(x => x.f.名称)?.f.名称;
+  return fold('ship', `载具历程 · ${rows.length} 条`, 'ship',
+    (model ? `<p class="subtle">${esc(model)}</p>` : '') + historyRows(rows, e, time, limit, describe));
+}
+
+function cargoInfo(f) {
+  return block('大宗货物', 'box',
+    kv('交易结果', '已发出请求，未确认成交') +
+    (f.数量 ? kv('请求数量', `${f.数量} ${f.单位 || '（单位未注明）'}`) : '') +
+    (f.每SCU报价 ? kv('每 SCU 报价', f.每SCU报价) : '') +
+    (f.货箱规格 ? kv('货箱规格', f.货箱规格) : '') +
+    (f.自动装卸 ? kv('自动装卸', f.自动装卸) : ''));
+}
 function damageInfo(e, words, when) {
   const f = e.f,
     who = responsible(f);
@@ -157,11 +273,12 @@ function damageInfo(e, words, when) {
     kv(f.原因 === 'Collision' ? '日志归属' : '击毁来源', f.来源名称 || who || '未记录', f.来源名称 ? '来源名称' : who ? '责任来源' : '', words) +
     (f.来源类型 && f.来源类型 !== '未记录' ? kv('来源类型', f.来源类型, '来源类型', words) : '') +
     (f.事故类型 ? kv('事故类型', f.事故类型, '事故类型', words) : '') +
-    (f.载具 ? kv('型号 ID', f.载具, '载具', words) : '') +
     (f.名称匹配 ? kv('名称匹配', f.名称匹配) : '') +
-    (f.实体ID ? kv('实体 ID', f.实体ID, '实体ID', words) : '') +
-    (f.区域 ? kv('所在区域', f.区域, '区域', words) : '');
+    (f.区域名称 ? kv('所在区域', f.区域名称, '区域名称', words) : '');
   const technical =
+    (f.载具 ? kv('型号 ID', f.载具, '载具', words) : '') +
+    (f.实体ID ? kv('实体 ID', f.实体ID, '实体ID', words) : '') +
+    (f.区域 ? kv('原始区域', f.区域, '区域', words) : '') +
     (who ? kv('原始来源', who, '责任来源', words) : '') +
     level('前等级', f.前等级) +
     level('后等级', f.后等级) +
@@ -183,6 +300,7 @@ function incidentBlock(e, index, words, limit) {
   const report = e.incident;
   if (!report) return '';
   const batch = damageBatch(e);
+  const outcome = e.f.战果 || index.byId.get(report.anchor)?.f.战果;
   const otherDeaths = batch?.deaths.filter((d) => d.anchor !== report.anchor) || [];
   const groupInfo = !batch ? '' : `<div class="damage-batch">
     <p>${esc(batch.overview)}</p>
@@ -207,6 +325,7 @@ function incidentBlock(e, index, words, limit) {
   const more = report.links.length - links.length;
   return block('事故复盘', 'clock',
     `<div class="incident">${report.facts.map((v) => `<p>${markup(v, words)}</p>`).join('')}
+      ${outcome ? `<p>${esc(outcome)}</p>` : ''}
       ${report.interval ? `<p>${esc(report.interval)}</p>` : ''}${groupInfo}
       ${report.hint ? `<p class="hypothesis"><b>可能原因</b>　${esc(report.hint)}</p>` : ''}
       <ol aria-label="事故经过">${steps}</ol>
@@ -216,7 +335,7 @@ function incidentBlock(e, index, words, limit) {
   );
 }
 export function showDetails(el, info) {
-  const { index, chosen: e, raw, words, when, time, limit, send, inContext } = info;
+  const { index, chosen: e, raw, words, when, time, limit, send, inContext, selectedGroup } = info;
   el.classList.toggle('critical', raw ? !!index.sources.get(raw.n)?.some(isCritical) : isCritical(e));
   const overviewBtn = button('overview', 'chart', '', 'class="ghost" title="会话概览"');
   if (raw) {
@@ -250,13 +369,14 @@ export function showDetails(el, info) {
     `<div class="flex"><h2 class="event-title${e.bad ? ' danger' : ''}">${markup(e.title, words)}</h2></div><time class="subtle">${when(e.t)}</time><p class="bodycopy">${markup(e.text, words)}</p>`;
   const caption = `<div class="segment">${damage ? '' : `<div class="tagline">${e.cats.map((cat) => button('cat', '', cat, `data-cat="${esc(cat)}"${criticalCategory(cat) ? ' class="critical"' : ''}`)).join('')}</div>`}${intro}
     <div class="actrow">${inContext ? button('return', 'back', '返回事件') : button('context', 'clock', '看上下文')}${button('locate', 'code', '原文', `data-n="${e.n}"`)}${button('copyOne', 'copy', '复制', 'title="复制当前事件"')}</div></div>`;
-  let extra = '';
+  const relatedLimit = Math.ceil(limit / 2);
+  let extra = e.kind === 'commodity' ? cargoInfo(e.f) : itemHistory(e, index, time, relatedLimit);
   if (e.kind === 'shot') {
     extra = '<div id="preview">正在查找图片…</div>';
     send('image', { action: 'preview', path: e.f.路径 });
   }
   if (e.kind === 'statistics') {
-    extra = block(
+    extra = battle(e.f) + block(
       '会话区间',
       'clock',
       kv('开始', when(e.begin)) +
@@ -277,7 +397,7 @@ export function showDetails(el, info) {
         .join('');
   const data =
     damage?.fields ||
-    block('详细字段', 'list', fields + kv('会话', e.meta.会话, '会话') + kv('行号', String(e.n), '行号'));
+    fold('fields', '详细字段', 'list', fields + kv('会话', e.meta.会话, '会话') + kv('行号', String(e.n), '行号'));
   const jump = (x, why = '') =>
     eventBtn(
       x,
@@ -300,20 +420,21 @@ export function showDetails(el, info) {
       : '';
   const related =
     group.length > 1
-      ? block(
+      ? fold('related',
           `同组记录 · ${group.length}`,
           'stack',
           group
-            .slice(0, limit)
+            .slice(0, relatedLimit)
             .map((x) => jump(x))
-            .join('') + (group.length > limit ? button('more', 'down', '显示更多', 'class="ghost"') : ''),
+            .join('') + (group.length > relatedLimit ? button('more', 'down', '显示更多', 'class="ghost"') : ''),
+          selectedGroup,
         )
       : '';
-  const others = index.events
+  const others = !e.vehicleKey && e.f.实体ID ? index.events
     .filter(
       (x) => x.group !== e.group && x.meta.会话 === e.meta.会话 && e.f.实体ID && x.f.实体ID === e.f.实体ID,
     )
-    .sort((a, b) => Math.abs(e.t - a.t) - Math.abs(e.t - b.t));
+    .sort((a, b) => Math.abs(e.t - a.t) - Math.abs(e.t - b.t)) : [];
   const entity = others.length
     ? block(
         '同一实体',
@@ -331,7 +452,7 @@ export function showDetails(el, info) {
         Number(words.some((w) => b.raw.toLowerCase().includes(w.toLowerCase()))) -
         Number(words.some((w) => a.raw.toLowerCase().includes(w.toLowerCase()))),
     );
-  const rawBlock = block(
+  const rawBlock = fold('source',
     `来源原文 · ${fmt(lines.length)} 行`,
     'code',
     lines
@@ -344,10 +465,11 @@ export function showDetails(el, info) {
     caption +
     incidentBlock(e, index, words, limit) +
     extra +
+    shipHistory(e, index, time, relatedLimit) +
     hist(e) +
     stages +
-    data +
     related +
     entity +
+    data +
     rawBlock;
 }

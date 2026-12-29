@@ -27,6 +27,8 @@ const shops = new Map([
   ['SCShop_Platinumbay_small', '白金湾（Platinum Bay）'],
   ['SCShop_lt_a_casaba_small_base_a-002', '卡萨巴服装店（Casaba）'],
   ['SCShop_Cargo_Office', '货运办公室'],
+  ['SCShop_Admin_lt_base_g', '行政中心大宗货物终端'],
+  ['SCShop_CommEx_TDD_NewBabbage', '新巴贝奇贸易与发展部（TDD）'],
   ['SCShop_RestStop_Pharmacy-001', '休息站药房'],
 ]);
 const hangars = new Map([['small', '小型'], ['medium', '中型'], ['large', '大型'], ['extra large', '超大型'], ['xl', '超大型']]);
@@ -117,7 +119,7 @@ export function labelLocations(events) {
     }
     if (e.kind === 'cancelroute') e.text = placeName(e.text)?.zh || e.text;
     if (['route', 'cancelroute'].includes(e.kind) && /^\d+$/.test(e.text)) e.text = `目标 ${e.text}`;
-    if (e.kind === 'shop' && shops.has(f.店铺)) {
+    if ((e.kind === 'shop' || e.kind === 'commodity') && shops.has(f.店铺)) {
       f.店铺名称 = shops.get(f.店铺);
       replace(e, f.店铺.replace(/^SCShop_/, ''), f.店铺名称);
     }

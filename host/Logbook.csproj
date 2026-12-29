@@ -7,7 +7,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>../obj/orbit.ico</ApplicationIcon>
     <Product>SC 日志分析器</Product>
-    <Version>1.3.2</Version>
+    <Version>1.4.0</Version>
     <Authors>Walkersifolia</Authors>
     <RepositoryUrl>https://github.com/Walkersifolia/SC-Log-Analyzer</RepositoryUrl>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

@@ -341,6 +341,52 @@ function segment(rows, c, names, sessionStart) {
   linkDamageGroups(rows);
 }
 
+// 生成、改装和飞行日志共用载具实体号。终端号、理赔权益号、时间相邻的航线都不是载具实体。
+const shipEvents = new Set(['spawn', 'loadout', 'control', 'route', 'arrive', 'abort', 'qtdata',
+  'fatal', 'destroy', 'death', 'dock']);
+
+function fleetHistory(c) {
+  let section = 0;
+  const disabled = new Set(), destroyed = new Map(), lost = new Set();
+  const hasPilot = validId(c.pid);
+  for (const e of c.events) {
+    if (isIncidentBoundary(e)) section++;
+    if (!shipEvents.has(e.kind)) continue;
+    const f = e.f, id = e.kind === 'dock' ? f.预留载具 : f.实体ID;
+    if (!validId(id) || f.实例冲突) continue;
+    const key = e.vehicleKey = `${e.meta.会话}:${section}:${id}`;
+    if (e.kind !== 'destroy') continue;
+    const driver = hasPilot && f.驾驶员ID === c.pid;
+    if (driver || (hasPilot && f.所有者ID === c.pid)) {
+      if (f.后等级 === '2') {
+        lost.add(key);
+        f.战果 = driver ? '本人驾驶的载具解体' : '本人所有的载具解体';
+      }
+      continue;
+    }
+    const mine = hasPilot && validId(f.责任人ID) ? f.责任人ID === c.pid : c.me && f.责任来源 === c.me;
+    if (!mine || f.原因 !== 'Combat' || f.来源类型 === 'AI') continue;
+    if (f.后等级 === '1') {
+      disabled.add(key);
+      f.战果 = '本人击瘫';
+    } else if (f.后等级 === '2') {
+      destroyed.set(key, f.前等级);
+      f.战果 = f.前等级 === '0' ? '本人直接击毁' : f.前等级 === '1' ? '本人击毁已瘫痪载具' : '本人击毁';
+    }
+  }
+  const stats = c.events.find(e => e.kind === 'statistics');
+  if (!stats || (!c.me && !hasPilot)) return;
+  for (const key of destroyed.keys()) disabled.delete(key);
+  const states = [...destroyed.values()];
+  Object.assign(stats.f, {
+    本人击毁载具: String(destroyed.size),
+    其中直接击毁: String(states.filter(v => v === '0').length),
+    其中瘫痪后击毁: String(states.filter(v => v === '1').length),
+    本人仅击瘫: String(disabled.size),
+    本人载具损失: hasPilot ? String(lost.size) : '未记录',
+  });
+}
+
 export function buildIncidents(c, names) {
   let rows = [];
   const sessionStart = c.lines.find((line) => line.stamped)?.t;
@@ -351,6 +397,7 @@ export function buildIncidents(c, names) {
     } else if (['destroy', 'fatal', 'death', 'control'].includes(e.kind) || isLaw(e)) rows.push(e);
   }
   if (rows.length) segment(rows, c, names, sessionStart);
+  fleetHistory(c);
 }
 
 function elapsedTime(ms) {

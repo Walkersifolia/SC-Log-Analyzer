@@ -4,6 +4,7 @@ export const fields = [
   '玩家',
   '载具',
   '损毁状态',
+  '战果',
   '来源',
   '来源类型',
   '事故类型',
@@ -15,6 +16,8 @@ export const fields = [
   '原因',
   '结果',
   '商品',
+  '货物',
+  '交易类型',
   '合约名',
   '请求编号',
   '错误码',
@@ -59,7 +62,7 @@ const related = {
   载具: ['载具', '名称', '英文名', '所属载具', '所在载具'],
   来源: ['来源', '来源名称', '来源类别', '来源别名', '责任来源', '责任人ID'],
   物品: ['物品', '物品类名', '物品英文名', '商品', '商品原名', '商品英文名', '零件', '零件原名', '零件英文名', '目标物品', '目标物品原名', '目标物品英文名'],
-  商品: ['商品', '商品原名', '商品英文名'],
+  商品: ['商品', '商品原名', '商品英文名', '资源类型', '资源ID'],
   店铺: ['店铺', '店铺名称'],
   挂点: ['挂点', '挂点说明'],
   武器: ['武器', '原始武器', '武器英文名', '所属武器', '所属武器原名', '所属武器英文名'],
@@ -101,6 +104,7 @@ export function parseQuery(raw) {
   return { words, terms };
 }
 export function values(e, k, lines) {
+  if (k === '货物') return e.kind === 'commodity' ? values(e, '商品', lines) : [];
   if (k === '类别') return e.cats;
   if (e.kind === 'statistics' && ['行号', '原文', '标签'].includes(k)) return [];
   if (k === '行号') return e.lines.map(String);
@@ -293,6 +297,10 @@ export function serialize(items, raw, ext, masked, utc) {
       if (e.kind === 'destroy' && e.f.来源类型 === 'AI') {
         safe.来源类型 = 'AI';
         safe.来源名称 = ['无人安防系统', '轨道哨戒安防系统'].includes(e.f.来源名称) ? e.f.来源名称 : 'AI 控制实体';
+      }
+      if (e.kind === 'commodity') {
+        safe.结果 = '已请求';
+        if (e.f.单位 === 'SCU') safe.单位 = 'SCU';
       }
       if (e.kind === 'crime' && e.f.罪名 === '擅闯') {
         safe.罪名 = '擅闯';

@@ -1,3 +1,5 @@
+import resources from './commodity-data.js';
+
 // 只在本次会话中关联；行号和 ID 均来自原日志，不对 ID 做数值转换。
 export function social(c) {
   const notices = notifications(c);
@@ -354,12 +356,52 @@ function contractNotice(e, text) {
   return true;
 }
 
+const cargoById = new Map(resources.map(row => [row[0], row]));
+const cargoByType = new Map(resources.map(row => ['ResourceType.' + row[1], row]));
+const decimalText = v => v.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+const priceText = v => v.replace(/^\d+/, n => n.replace(/\B(?=(\d{3})+$)/g, ','));
+
+// 大宗终端的商品清单和货箱刷新不是成交回执，不能占用普通商店的待配对请求。
+function commodity(c, l, buy) {
+  const get = k => field(l.s, k);
+  const guid = realId(get('resourceGUID')).replace(/^\{(.+)\}$/, '$1'), raw = get('commodityName');
+  const row = cargoById.get(guid.toLowerCase()) || cargoByType.get(raw);
+  const type = row ? 'ResourceType.' + row[1] : raw;
+  const name = row?.[2] || row?.[3] || type || '未识别货物';
+  const quantity = get('quantity');
+  const volume = quantity.match(/^(\d+(?:\.\d+)?)\s*(cSCU|SCU)$/i);
+  // 出售请求也可能只有无单位的 quantity，不能当作 cSCU 或由箱数推算。
+  const amount = volume ? String(+volume[1] / (volume[2].toLowerCase() === 'cscu' ? 100 : 1)) : decimalText(quantity);
+  const boxes = [...l.s.matchAll(/\bboxSize\[\s*([\d.]+)\s*\]\s*\|\s*unitAmount\[\s*(\d+)\s*\]/gi)]
+    .map(([, size, count]) => `${decimalText(size)} SCU × ${count}`).join('、');
+  const price = decimalText(get(buy ? 'price' : 'amount'));
+  const rate = get('shopPricePerCentiSCU');
+  const loading = get('autoLoading');
+  const f = put({}, {
+    交易类型: '大宗货物', 操作: buy ? '买入' : '卖出', 商品: name, 商品英文名: row?.[3],
+    资源类型: type, 资源ID: guid, 数量: amount, 单位: volume ? 'SCU' : '', 报价: price,
+    每SCU报价: rate && decimalText((Number(rate) * 100).toFixed(6)), 货箱规格: boxes,
+    自动装卸: loading === '1' ? '是' : loading === '0' ? '否' : loading, 交易模式: get('transactionMode'),
+    玩家ID: get('playerId'), 店铺ID: get('shopId'), 店铺: get('shopName'), 终端: get('kioskId'), 结果: '已请求',
+  });
+  c.add(l, 'commodity', '购物交易', `${f.操作}货物 · 已请求`, compact([
+    name, amount && (volume ? `${amount} SCU` : `数量 ${amount}（单位未注明）`),
+    price && `报价 ${priceText(price)}`, f.店铺?.replace(/^SCShop_/, ''),
+  ]), f, { mine: !c.pid || !f.玩家ID || c.pid === f.玩家ID });
+}
+
 // 同名、同价的每次请求仍是独立交易；报价已经是日志的整笔字段，不能再乘数量。
 function transactions(c) {
   const pending = [];
   let previous;
   for (const l of c.lines) {
     if (c.used.has(l.n)) continue;
+    if (l.tag === 'CEntityComponentCommodityUIProvider::SendCommodityBuyRequest' ||
+        l.tag === 'CEntityComponentCommodityUIProvider::SendCommoditySellRequest') {
+      commodity(c, l, l.tag.endsWith('BuyRequest'));
+      previous = undefined;
+      continue;
+    }
     const request = /(?:^|::)Send(?:Shop|StandardItem)BuyRequest$/.test(l.tag);
     if (!request && !/(?:^|::)RmShopFlowResponse$/.test(l.tag)) continue;
     const get = (name) => field(l.s, name);
@@ -368,10 +410,9 @@ function transactions(c) {
       { 玩家ID: get('playerId'), 店铺ID: get('shopId'), 店铺: get('shopName'), 终端: get('kioskId') },
     );
     if (request) {
-      const quote = get('client_price')
-        .replace(/(\.\d*?)0+$/, '$1')
-        .replace(/\.$/, '');
+      const quote = decimalText(get('client_price'));
       const f = put(info, {
+        交易类型: '普通商品',
         商品: get('itemName'),
         商品ID: get('itemClassGUID'),
         数量: get('quantity'),
@@ -381,7 +422,7 @@ function transactions(c) {
       });
       const shop =
         f.店铺 === 'SCShop_NewDeal_Interior_Lorville' ? '洛威尔 New Deal' : f.店铺?.replace(/^SCShop_/, '');
-      const price = quote.replace(/^\d+/, (integer) => integer.replace(/\B(?=(\d{3})+$)/g, ','));
+      const price = priceText(quote);
       const e = c.add(
         l,
         'shop',

@@ -41,6 +41,7 @@ function replaceLabels(text, labels) {
 
 export function labelItems(events) {
   for (const e of events) {
+    if (e.kind === 'commodity') continue; // 货物按资源 GUID 查表，不以显示名反查物品类。
     const f = e.f;
     if (!f || !(f.物品类名 || f.物品 || f.商品 || f.武器 || f.目标物品 || f.零件 || f.组件 || f.所属武器 || f.涂装)) continue;
     const labels = new Map();
