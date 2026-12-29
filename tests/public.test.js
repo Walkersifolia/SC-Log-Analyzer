@@ -458,6 +458,46 @@ test('R4 跨会话、跨 PU、范围外、ID 冲突、普通区域和多候选�
   assert.equal(find(i, 'fatal').incident.links.length, 1);
 });
 
+test('独立死亡只说明所在载具，不借用临近解体、目标区域或私人字段', () => {
+  const row = notice(120, 'Actor Death', "Actor 'PrivateName' [88001] in zone 'GRIN_STV_37011' [37011] killed by 'OtherName' using 'HiddenItem' with damage type 'Bullet'");
+  const actor = find(sample(who, death(100, 37011, 0, 2), row), 'death');
+  assert.equal(actor.incident.anchor, actor.id);
+  assert.equal(actor.incident.links.length, 1);
+  assert.equal(actor.f.实体ID, undefined);
+  assert.equal(actor.f.所在载具, '灰猫 STV');
+  assert.match(incidentSummary(actor), /所在载具：灰猫 STV/);
+  assert.match(incidentSummary(actor), /弹药伤害/);
+  assert.doesNotMatch(incidentSummary(actor), /解体|同船|PrivateName|OtherName|HiddenItem|37011|88001/);
+  for (const invalid of [row.replace('[37011]', '[37012]'), row.replace('GRIN_STV', 'PrivateZone'), row.replace('in zone', 'to zone')])
+    assert.doesNotMatch(incidentSummary(find(sample(invalid), 'death')), /所在载具|PrivateZone|STV/);
+});
+
+test('瘫痪组与解体组各自统计，经过按解体对齐，不把同组事件当成同船', () => {
+  const i = sample(who, death(100, 411, 0, 1), death(125, 412, 0, 1),
+    death(6210, 411, 1, 2), death(6210, 413, 0, 2), inside(6270, 413));
+  const [soft, , hard] = i.events.filter(e => e.kind === 'destroy');
+  const early = incidentSummary(soft), late = incidentSummary(hard);
+  assert.match(early, /瘫痪时同组：25 ms 内，2 辆载具全部瘫痪/);
+  assert.match(late, /解体时同组：同一毫秒内，2 辆载具/);
+  assert.doesNotMatch(early, /同组关联|角色死亡/);
+  assert.match(late, /同组关联：.*解体后 60 ms/);
+  for (const text of [early, late]) {
+    assert.match(text, /会话开始后 00:00:06\.210.*解体/);
+    assert.match(text, /-6110 ms .*瘫痪[\s\S]*\r\n0 ms .*解体/);
+  }
+});
+
+test('旧格式原因和驾驶员归属可识别，未知来源和枚举不进入分享', () => {
+  const row = notice(17, 'Vehicle Destruction', "Vehicle 'GRIN_STV_222' in zone 'PrivatePlace' driven by 'DemoNorth' [90000000000001011] destroy level 0 to 2 caused by 'UnknownPilot' [8899] with 'Combat'");
+  const vehicle = find(sample(who, row), 'destroy');
+  assert.equal(vehicle.f.原因, 'Combat');
+  assert.equal(vehicle.f.驾驶员ID, '90000000000001011');
+  assert.match(incidentSummary(vehicle), /灰猫 STV.*本人驾驶.*战斗.*直接解体/);
+  assert.doesNotMatch(incidentSummary(vehicle), /Private|Demo|Unknown|8899|001011/);
+  const other = find(sample(who, row.replace('Combat', 'CustomReason')), 'destroy');
+  assert.doesNotMatch(incidentSummary(other), /CustomReason|战斗/);
+});
+
 test('R4 连续事故：同船同伴不截断执法通知，下一次事故不复用上次警告或迟到的回执', () => {
   const first = [who, hud(1, 1, '正在进入私人领地'), death(6100, 601, 0, 2, stationAI),
     inside(6140, 601), inside(6144, 601, 'Guest', '222'), hud(6150, 2, '犯罪记录：擅闯（一级）'),

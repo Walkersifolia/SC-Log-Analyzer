@@ -36,13 +36,40 @@ const knownZones = new Map([
   ['ooc_stanton_2a_cellin', 'stanton2a'], ['ooc_stanton_2b_daymar', 'stanton2b'],
   ['ooc_stanton_2c_yela', 'stanton2c'],
 ]);
-export function placeName(raw) {
+// 星区名由 Starchitect_Cluster_Prefix / Suffix 组合。只用内置词条重组，
+// 不能把任意括号内容、实体名或日志中的自定义名称当作可分享地点。
+const clusterPrefixes = new Set((
+  "Amity Big Blackburn Blindman's Bloody Bonito Clear Crystal Dark Deadman's Devil's Dulcet Echo Fair Fiddler's " +
+  "Fore Forgotten Free Golden Grand Green Happy Hunter's Keystone Last Liar's Little Lone Lost Lucky Midway " +
+  'Monument New Noble Old Outward Over Peaceful Pleasant Port Prosperous Rising Rocky Royal Rusty Scattered ' +
+  'Shadow Shady Shattered Shining Sky Sleepy Spinward Splintered Star Steady Stone Stormy Summer Sunny Under ' +
+  'Vera Wandering Wild Windward Winter Holdfast'
+).split(' '));
+const clusterSuffixes = new Set((
+  'Acres Bend Borough Branch County Crest Crossings Dale Expanse Fields Ford Gables Gap Hamlet Haven Hold Horizons ' +
+  'Junction Landings Lands Mission Park Point Preserve Pride Rest Retreat Ridge Rock Shire Spur Station Territory ' +
+  'View Vista Ward Wells Winds Range Tract'
+).split(' '));
+
+export function indexedPlace(raw) {
   if (!raw) return;
   const id = raw.match(/^cluster_[\w-]+ \(([^()]+)\)$/i)?.[1] || raw;
   const ref = starMap(knownZones.get(normalize(id)) || id);
   if (ref) return ref;
   if (/^glaciemring_segment_[\w-]+$/i.test(id)) return starMap('Glaciem Ring');
-  if (id !== raw) return { zh: id };
+  if (id !== raw) {
+    const [prefix, suffix, extra] = id.split(' ');
+    if (extra === undefined && clusterPrefixes.has(prefix) && clusterSuffixes.has(suffix))
+      return { zh: `${prefix} ${suffix}` };
+  }
+}
+
+export function placeName(raw) {
+  const ref = indexedPlace(raw);
+  if (ref) return ref;
+  // 未识别的短名仅供本机查看。
+  const caption = raw?.match(/^cluster_[\w-]+ \(([^()]+)\)$/i)?.[1];
+  if (caption) return { zh: caption };
 }
 
 function replace(e, old, value) {

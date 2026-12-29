@@ -8,12 +8,12 @@ using static Logbook.UpdateFiles;
 
 namespace Logbook;
 
-// The three processes are: current EXE => byte-identical helper => new EXE at
-// the original path. Only a one-use pipe name, never a path, goes on argv.
+// A short-lived, byte-identical helper swaps the verified download into place.
+// Only a one-use pipe name, never a path, goes on argv.
 internal static class UpdateTransaction
 {
     const string Apply = "--sc-apply-update", Resume = "--sc-resume-update";
-    const int HandshakeMs = 20000, ExitMs = 30000, ReadyMs = 60000;
+    const int HandshakeMs = 20000, ExitMs = 30000;
     static string Self => Environment.ProcessPath ?? throw new InvalidDataException("无法定位当前程序。");
     static readonly Version Current = Version.Parse(Assembly.GetExecutingAssembly().GetName().Version!.ToString(3));
     static string? initialId;
@@ -22,7 +22,7 @@ internal static class UpdateTransaction
 
     sealed record Request(string OldId, string OldHash, Guid Package, string NewId, string NewHash,
         Version Expected, string? Log, bool Follow);
-    sealed record Restart(Version Version, string Id, string? Log, bool Follow);
+    sealed record Restart(Version Version, string Id, string? Log, bool Follow, bool? Installed = null);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int pid);
@@ -46,8 +46,9 @@ internal static class UpdateTransaction
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task connected = pipe.WaitForConnectionAsync(wait.Token);
         Task exited = child.WaitForExitAsync(wait.Token);
-        await Task.WhenAny(connected, exited);
+        Task first = await Task.WhenAny(connected, exited);
         await wait.CancelAsync();
+        await first;
         if (child.HasExited) throw new InvalidDataException("更新进程在建立连接前退出。");
         await connected;
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid) || pid != child.Id || child.HasExited)
@@ -76,8 +77,8 @@ internal static class UpdateTransaction
     {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value);
         if (bytes.Length > 262144) throw new InvalidDataException("更新消息过长。");
-        await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token);
-        await pipe.WriteAsync(bytes, token);
+        await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token).ConfigureAwait(false);
+        await pipe.WriteAsync(bytes, token).ConfigureAwait(false);
     }
 
     static async Task<T> Read<T>(Stream pipe, CancellationToken token)
@@ -91,7 +92,7 @@ internal static class UpdateTransaction
         return JsonSerializer.Deserialize<T>(bytes) ?? throw new InvalidDataException("更新消息为空。");
     }
 
-    public static bool RunHelperIfRequested(string[] args)
+    public static bool RunHelperIfRequested(string[] args, Action<string>? showFailure = null)
     {
         bool helper = args.FirstOrDefault() == Apply;
         bool restart = args.FirstOrDefault() == Resume;
@@ -105,11 +106,20 @@ internal static class UpdateTransaction
         if (args.Length != 2 || !Guid.TryParseExact(args[1], "N", out var key)) return true;
         try
         {
-            if (helper) Install(key);
+            if (helper)
+            {
+                // 提交后原窗口会退出，重启失败时没有新窗口接收消息。
+                if (showFailure != null) UpdateAftercare.Attach(showFailure);
+                Install(key);
+            }
             else ReceiveRestart(key);
             return helper;
         }
-        catch (Exception) { return true; } // malformed or unsolicited internal mode: no window or update
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"更新交接已停止：{ex.GetType().Name}");
+            return true;
+        }
     }
 
     public static bool TryGetResume(out string? file, out bool follow)
@@ -119,16 +129,17 @@ internal static class UpdateTransaction
         return resume != null;
     }
 
-    public static void SignalReady()
+    public static async Task SignalReady()
     {
         using var pipe = Interlocked.Exchange(ref readyChannel, null);
         if (pipe == null) return;
         try
         {
             using var timeout = new CancellationTokenSource(2000);
-            Send(pipe, Current, timeout.Token).GetAwaiter().GetResult();
+            await Send(pipe, Current, timeout.Token).ConfigureAwait(false);
         }
-        catch (Exception) { /* late readiness is not permission to retry or roll back */ }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
+        { Debug.WriteLine("更新助手已退出，无法发送就绪通知。"); }
     }
 
     public static string CheckTarget()
@@ -231,9 +242,12 @@ internal static class UpdateTransaction
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target.ToUpperInvariant()))));
         try { if (!mutex.WaitOne(0)) return; }
         catch (AbandonedMutexException) { mutex.ReleaseMutex(); return; }
+        string? committedHelperId = null;
+        bool? installed = null;
         try
         {
             using var helper = Pin(Self, sha256: job.OldHash);
+            string helperId = Identity(helper.SafeFileHandle);
             using (var old = Pin(target, job.OldId, job.OldHash))
             using (var next = Pin(package, job.NewId, job.NewHash))
             {
@@ -241,96 +255,51 @@ internal static class UpdateTransaction
                 if (signer == null || ReleaseClient.Verify(package, job.Expected, signer) != job.NewHash) return;
                 Send(pipe, "prepared", timeout.Token).GetAwaiter().GetResult();
                 if (Read<string>(pipe, timeout.Token).GetAwaiter().GetResult() != "commit") return;
+                committedHelperId = helperId;
                 pipe.Dispose();
-                if (!parent.WaitForExit(ExitMs))
-                {
-                    UpdateAftercare.Warn("旧程序未及时退出，更新已停止，原版未改动。");
-                    return;
-                }
+                if (!parent.WaitForExit(ExitMs)) throw new TimeoutException();
             }
-            ReplaceAndRestart(target, package, job, key);
+            // Keep running from the helper's own path: compressed single-file apps
+            // may still need to load assemblies from their bundle after the swap.
+            try { File.Replace(package, target, null); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Replacement was refused. Only reopen the unchanged original.
+                using (var original = Pin(target, job.OldId, job.OldHash))
+                    UpdateAftercare.Retire(package, job.NewId);
+                installed = false;
+                Launch(target, key, new Restart(Current, job.OldId, job.Log, job.Follow, false), job.OldHash);
+                return;
+            }
+            installed = true;
+            Launch(target, key, new Restart(job.Expected, job.NewId, job.Log, job.Follow, true), job.NewHash);
+        }
+        catch (Exception ex) when (committedHelperId != null)
+        {
+            // 提交前由原程序清理；提交后若没有接手的窗口，只处理本次已确认的两个临时文件。
+            if (installed == null) UpdateAftercare.Retire(package, job.NewId);
+            UpdateAftercare.Warn(installed switch
+            {
+                true => $"新版已替换，但未能确认重启。若程序没有打开，请手动启动：\n{target}",
+                false => $"未能替换程序，也未能确认原版重启。若程序没有打开，请手动启动：\n{target}",
+                null when ex is TimeoutException => "原程序在 30 秒内未退出，已取消更新，未替换原程序。请退出后重新打开再试。",
+                _ => $"未能完成更新，请检查原位置的程序：\n{target}"
+            });
+            UpdateAftercare.Retire(Self, committedHelperId);
         }
         finally { mutex.ReleaseMutex(); }
     }
 
-    static void ReplaceAndRestart(string target, string package, Request job, Guid key)
-    {
-        string backup = Beside(target, "backup", Guid.NewGuid());
-        try
-        {
-            Replace(target, job.OldId, job.OldHash, package, job.NewId, job.NewHash, backup);
-            using (var prior = Pin(backup, job.OldId, job.OldHash)) { }
-            var result = Launch(target, key, new Restart(job.Expected, job.NewId, job.Log, job.Follow), job.NewHash);
-            if (result == LaunchResult.Ready)
-            {
-                UpdateAftercare.Retire(backup, job.OldId);
-                return;
-            }
-            if (result == LaunchResult.Uncertain)
-            {
-                UpdateAftercare.Warn("新版尚未确认就绪，没有强制退出或再次替换。旧版本保存在：\n" + backup);
-                return;
-            }
-
-            // Only a known exit before readiness (or failure to start) permits one rollback.
-            Replace(target, job.NewId, job.NewHash, backup, job.OldId, job.OldHash, package);
-            var rollback = Launch(target, key, new Restart(Current, job.OldId, job.Log, job.Follow), job.OldHash);
-            if (rollback == LaunchResult.Ready) UpdateAftercare.Retire(package, job.NewId);
-            UpdateAftercare.Warn(rollback == LaunchResult.Ready ? "新版启动失败，已恢复并启动旧版本。" :
-                "已恢复旧版本，但不能确认启动状态，请检查：\n" + target);
-        }
-        catch (Exception)
-        {
-            string? recovery = VerifiedOld(target, job) ? target : VerifiedOld(backup, job) ? backup : null;
-            UpdateAftercare.Warn(recovery != null
-                ? "无法安全完成更新。已核对旧版本，若未启动请手动打开：\n" + recovery
-                : "更新中断，不能确认文件身份，请手动检查原位置和备份，不要执行未核对的程序：\n" +
-                    target + "\n" + backup);
-        }
-    }
-
-    static bool VerifiedOld(string path, Request job)
-    {
-        try { using var file = Pin(path, job.OldId, job.OldHash); return true; }
-        catch (Exception) { return false; }
-    }
-
-    static void Replace(string target, string oldId, string oldHash, string staged, string newId,
-        string newHash, string backup)
-    {
-        if (File.Exists(backup) || Directory.Exists(backup)) throw new IOException("备份文件名已被占用。");
-        using (var old = Pin(target, oldId, oldHash))
-        using (var next = Pin(staged, newId, newHash)) { }
-        File.Replace(staged, target, backup);
-    }
-
-    enum LaunchResult { Ready, Failed, Uncertain }
-
-    static LaunchResult Launch(string target, Guid key, Restart state, string hash)
+    static void Launch(string target, Guid key, Restart state, string hash)
     {
         using var image = Pin(target, state.Id, hash);
         using var server = Server(key);
-        using var timeout = new CancellationTokenSource(ReadyMs);
-        Process? child = null;
-        try
-        {
-            child = Start(target, Resume, key);
-            child.Exited += (_, _) =>
-            {
-                try { timeout.Cancel(); } catch (ObjectDisposedException) { /* monitoring already ended */ }
-            };
-            child.EnableRaisingEvents = true;
-            Accept(server, child, timeout.Token).GetAwaiter().GetResult();
-            Send(server, state, timeout.Token).GetAwaiter().GetResult();
-            if (Read<Version>(server, timeout.Token).GetAwaiter().GetResult() == state.Version && !child.HasExited)
-            {
-                child.Dispose();
-                return LaunchResult.Ready;
-            }
-        }
-        catch (Exception) { /* absence of a response alone must never trigger a rollback */ }
-        using (child)
-            return child == null || child.WaitForExit(1000) ? LaunchResult.Failed : LaunchResult.Uncertain;
+        using var timeout = new CancellationTokenSource(HandshakeMs);
+        using var child = Start(target, Resume, key);
+        Accept(server, child, timeout.Token).GetAwaiter().GetResult();
+        Send(server, state, timeout.Token).GetAwaiter().GetResult();
+        if (Read<Version>(server, timeout.Token).GetAwaiter().GetResult() != state.Version)
+            throw new InvalidDataException("重启版本不匹配。");
     }
 
     static void ReceiveRestart(Guid key)
@@ -350,8 +319,24 @@ internal static class UpdateTransaction
             var state = Read<Restart>(pipe, timeout.Token).GetAwaiter().GetResult();
             if (initialId == null || initialId != state.Id || state.Version != Current) throw new InvalidDataException();
             resume = state;
-            readyChannel = pipe;
-            UpdateAftercare.AfterExit(helper, name, Identity(helperPin.SafeFileHandle));
+            string helperId = Identity(helperPin.SafeFileHandle);
+            if (state.Installed == null)
+            {
+                // v1.3.0/1.3.1 helpers need a version reply from the ready window.
+                readyChannel = pipe;
+                UpdateAftercare.AfterExit(helper, name, helperId);
+                return;
+            }
+            if (state.Installed == false) UpdateAftercare.Warn("无法替换程序文件，未更新。请确认文件未被占用。");
+            using (pipe) Send(pipe, Current, timeout.Token).GetAwaiter().GetResult();
+            helperPin.Dispose();
+            // Finish retiring this helper before UI startup can fail or exit.
+            if (helper.WaitForExit(5000))
+            {
+                helper.Dispose();
+                UpdateAftercare.Retire(name, helperId);
+            }
+            else UpdateAftercare.AfterExit(helper, name, helperId);
         }
         catch { pipe.Dispose(); throw; }
     }

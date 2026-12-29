@@ -1,5 +1,5 @@
 # Windows PowerShell 5 / PowerShell 7. Builds two throwaway *test* binaries only.
-param([string]$Sdk, [string[]]$Scenarios = @('success', 'rollback', 'locked', 'readonly', 'concurrent', 'wrong-version', 'untrusted', 'foreign', 'stale', 'cancelled'))
+param([string]$Sdk, [string[]]$Scenarios = @('success', 'legacy', 'early-exit', 'locked', 'readonly', 'concurrent', 'wrong-version', 'untrusted', 'foreign', 'stale', 'cancelled'))
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if (!$Sdk) { $Sdk = "$repo\.local\publication\sdk\dotnet.exe" }
@@ -44,11 +44,16 @@ $hash2 = Digest "$run\v2\$app"
 [IO.Directory]::CreateDirectory("$run\other") | Out-Null
 [IO.File]::Copy("$run\v1\$app", "$run\other\$renamed")
 foreach ($case in $Scenarios) {
-    if ($case -notin @('success','rollback','locked','readonly','concurrent','wrong-version','untrusted','foreign','stale','cancelled')) { throw 'invalid case' }
+    if ($case -notin @('success','legacy','early-exit','locked','readonly','concurrent','wrong-version','untrusted','foreign','stale','cancelled')) { throw 'invalid case' }
     $dir = "$run\$case"
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     $exe = "$dir\$renamed"
-    [IO.File]::Copy("$run\v1\$app", $exe)
+    if ($case -eq 'legacy') {
+        $key = [guid]::NewGuid().ToString('N')
+        $helper = "$dir\.sc-helper-$key.exe"
+        [IO.File]::Copy("$run\v1\$app", $helper)
+        [IO.File]::Copy("$run\v2\$app", $exe)
+    } else { [IO.File]::Copy("$run\v1\$app", $exe) }
     [IO.File]::Copy("$repo\README.md", "$dir\$log")
     $logHash = Digest "$dir\$log"
     if ($case -eq 'readonly') { [IO.File]::SetAttributes($exe, [IO.FileAttributes]::ReadOnly) }
@@ -59,13 +64,23 @@ foreach ($case in $Scenarios) {
             $other = Start-Process -FilePath $exe -ArgumentList 'hold' -WorkingDirectory $run -PassThru
             WaitFile "$dir\holding.result"
         }
-        $client = Start-Process -FilePath $exe -WorkingDirectory $run -PassThru
+        if ($case -eq 'legacy') {
+            $client = Start-Process -FilePath $helper -ArgumentList 'legacy',$key -WorkingDirectory $run -PassThru
+        } else { $client = Start-Process -FilePath $exe -WorkingDirectory $run -PassThru }
         if (!$client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw "parent $case exit $($client.ExitCode)" }
-        if ($case -eq 'success') { WaitFile "$dir\started.result"; WaitFile "$dir\backup-retired.result" }
-        elseif ($case -eq 'rollback') { WaitFile "$dir\early-exit.result"; WaitFile "$dir\started.result"; WaitFile "$dir\update-retired.result" }
-        elseif ($case -eq 'locked') { WaitFile "$dir\warning.result" }
+        if ($case -in @('success','legacy','locked')) {
+            if ($case -eq 'legacy') { WaitFile "$dir\received.result" }
+            else { WaitFile "$dir\committed.result" }
+            WaitFile "$dir\started.result"
+            WaitFile "$dir\confirmed.result"
+            WaitFile "$dir\clean.result"
+            if ((Test-Path -LiteralPath "$dir\warning.result") -ne ($case -eq 'locked')) { throw "Unexpected warning state: $case" }
+        }
+        elseif ($case -eq 'early-exit') { WaitFile "$dir\early-exit.result" }
         else { WaitFile "$dir\rejected.result" }
-        $expected = if ($case -eq 'success') { $hash2 } else { $hash1 }
+        $expected = if ($case -in @('success','legacy','early-exit')) { $hash2 } else { $hash1 }
+        if ([IO.Directory]::GetFiles($dir,'.sc-backup-*').Length -or [IO.Directory]::GetFiles($dir,'*.recovery.txt').Length) { throw "Unexpected backup or report: $case" }
+        if ([IO.Directory]::GetFiles($dir,'.sc-*').Length -or [IO.Directory]::GetFiles($dir,'error-*.result').Length -or (Test-Path -LiteralPath "$dir\ui-blocked.result")) { throw "Unexpected transaction artifact: $case" }
         if ((Digest $exe) -ne $expected -or (Digest "$run\other\$renamed") -ne $hash1 -or (Digest "$dir\$log") -ne $logHash) { throw "wrong file $case" }
         if ($other -and (!$other.WaitForExit(10000) -or $other.ExitCode -ne 0)) { throw 'other instance failed' }
         Write-Output "PASS: $case"

@@ -4,9 +4,7 @@ namespace Logbook;
 
 internal static class UpdateAftercare
 {
-    // The helper has no desktop UI. Its verified child reports the result inside
-    // the logbook dialog. If neither version can start, preserve recovery details.
-    const int WarningExitCode = 75;
+    // Report failures in the running window, never as files beside the EXE.
     static Action<string>? report;
     static readonly Queue<string> pending = new();
 
@@ -21,18 +19,6 @@ internal static class UpdateAftercare
 
     internal static void Warn(string message)
     {
-        if (Environment.GetCommandLineArgs().ElementAtOrDefault(1) == "--sc-apply-update")
-        {
-            Environment.ExitCode = WarningExitCode;
-            try
-            {
-                using var log = new StreamWriter(new FileStream(ReportPath(Environment.ProcessPath!), FileMode.CreateNew));
-                log.Write(message);
-            }
-            catch (IOException) { Debug.WriteLine(message); }
-            catch (UnauthorizedAccessException) { Debug.WriteLine(message); }
-            return;
-        }
         lock (pending)
         {
             if (report == null) pending.Enqueue(message);
@@ -40,22 +26,19 @@ internal static class UpdateAftercare
         }
     }
 
-    static string ReportPath(string helper) => Path.ChangeExtension(helper, ".recovery.txt");
-
     internal static void Retire(string path, string id)
     {
         try { UpdateFiles.RemoveOwned(path, id); }
         catch (Exception) { Warn("更新临时文件未能安全清理，已原样保留：\n" + path); }
     }
 
-    // Windows cannot remove the running helper. Its authenticated child owns cleanup.
+    // 旧协议或助手仍在退出时，由接手的进程在它退出后清理。
     internal static void AfterExit(Process helper, string path, string id) => _ = Task.Run(() =>
     {
         using (helper)
         {
             if (!helper.WaitForExit(120000)) { Warn("更新尚未结束，请勿移动程序。"); return; }
-            if (helper.ExitCode == WarningExitCode)
-                Warn("更新未正常完成，请检查当前版本。若已生成恢复说明，位置为：\n" + ReportPath(path));
+            if (helper.ExitCode == 75) Warn("旧版更新助手未能确认更新完成，请在「关于」中查看当前版本。");
             Retire(path, id);
         }
     });

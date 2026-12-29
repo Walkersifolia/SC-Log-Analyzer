@@ -1,5 +1,6 @@
 import { icon, esc, button, fmt, markup, isCritical, criticalCategory } from './ui.js';
 import { levelName, responsible } from './vehicles.js';
+import { damageBatch } from './incidents.js';
 const head = (text, key, extra = '') =>
   `<div class="section-title">${icon(key)}<h2>${text}</h2><span class="grow"></span>${extra}${button('hide', 'x', '', 'class="ghost" title="收起侧栏"')}</div>`;
 const block = (name, svg, html, extra = '') =>
@@ -181,6 +182,15 @@ function damageInfo(e, words, when) {
 function incidentBlock(e, index, words, limit) {
   const report = e.incident;
   if (!report) return '';
+  const batch = damageBatch(e);
+  const otherDeaths = batch?.deaths.filter((d) => d.anchor !== report.anchor) || [];
+  const groupInfo = !batch ? '' : `<div class="damage-batch">
+    <p>${esc(batch.overview)}</p>
+    ${otherDeaths.slice(0, limit).map((d) => eventBtn(index.byId.get(d.id),
+      `<span>同组关联：${esc(d.text)}</span>${icon('right')}`, 'class="batch-link" title="查看关联死亡记录"')).join('')}
+    ${otherDeaths.length > limit ? button('more', 'down', `另有 ${otherDeaths.length - limit} 条关联记录`, 'class="ghost"') : ''}
+    <details><summary>同组型号${batch.types ? ` · ${batch.types} 种` : ''}</summary><p>${esc(batch.models)}</p></details>
+  </div>`;
   const links = report.links.slice(0, limit);
   const steps = links.map(({ id, ms, label, level }) => {
     const item = index.byId.get(id);
@@ -188,8 +198,8 @@ function incidentBlock(e, index, words, limit) {
     const delta = (ms > 0 ? '+' : ms < 0 ? '−' : '') + (Math.abs(ms) / 1000).toFixed(3) + ' s';
     const anchor = id === report.anchor;
     return `<li class="${anchor ? 'origin' : ''}">
-      <button data-act="incidentEvent" data-id="${esc(id)}" class="evidence" ${item === e ? 'aria-current="true"' : ''}>
-        <time>${delta}</time><span>${markup(label, words)}<small>${esc(level)}${anchor ? ' · 时间基准' : ''}</small></span>
+      <button data-act="incidentEvent" data-id="${esc(id)}" class="evidence" ${item === e ? 'aria-current="true" title="查看当前事件原文"' : 'title="跳转到该事件"'}>
+        <time>${delta}</time><span>${markup(label, words)}<small>${esc(level)}${anchor ? ' · 时间基准' : ''}${item === e ? ' · 查看原文' : ''}</small></span>
       </button>
       ${button('locate', '', `L${item.n}`, `class="line-ref ghost" data-n="${item.n}" title="查看第 ${item.n} 行原文"`)}
     </li>`;
@@ -197,16 +207,16 @@ function incidentBlock(e, index, words, limit) {
   const more = report.links.length - links.length;
   return block('事故复盘', 'clock',
     `<div class="incident">${report.facts.map((v) => `<p>${markup(v, words)}</p>`).join('')}
+      ${report.interval ? `<p>${esc(report.interval)}</p>` : ''}${groupInfo}
       ${report.hint ? `<p class="hypothesis"><b>可能原因</b>　${esc(report.hint)}</p>` : ''}
-      ${report.unknown ? `<p class="unrecorded">${esc(report.unknown)}</p>` : ''}
       <ol aria-label="事故经过">${steps}</ol>
       ${more > 0 ? button('more', 'down', `另有 ${more} 条记录`, 'class="ghost"') : ''}
     </div>`,
-    button('incidentCopy', 'copy', '复制事故摘要', 'title="仅复制脱敏的本次事故信息"'),
+    button('incidentCopy', 'copy', '复制事故摘要', `title="${batch ? '复制本次事故和同组统计（已脱敏）' : '复制本次事故经过（已脱敏）'}"`),
   );
 }
 export function showDetails(el, info) {
-  const { index, chosen: e, raw, words, when, time, limit, send } = info;
+  const { index, chosen: e, raw, words, when, time, limit, send, inContext } = info;
   el.classList.toggle('critical', raw ? !!index.sources.get(raw.n)?.some(isCritical) : isCritical(e));
   const overviewBtn = button('overview', 'chart', '', 'class="ghost" title="会话概览"');
   if (raw) {
@@ -239,7 +249,7 @@ export function showDetails(el, info) {
     damage?.top ||
     `<div class="flex"><h2 class="event-title${e.bad ? ' danger' : ''}">${markup(e.title, words)}</h2></div><time class="subtle">${when(e.t)}</time><p class="bodycopy">${markup(e.text, words)}</p>`;
   const caption = `<div class="segment">${damage ? '' : `<div class="tagline">${e.cats.map((cat) => button('cat', '', cat, `data-cat="${esc(cat)}"${criticalCategory(cat) ? ' class="critical"' : ''}`)).join('')}</div>`}${intro}
-    <div class="actrow">${button('context', 'clock', '看上下文')}${button('locate', 'code', '原文', `data-n="${e.n}"`)}${button('copyOne', 'copy', '复制')}</div></div>`;
+    <div class="actrow">${inContext ? button('return', 'back', '返回事件') : button('context', 'clock', '看上下文')}${button('locate', 'code', '原文', `data-n="${e.n}"`)}${button('copyOne', 'copy', '复制', 'title="复制当前事件"')}</div></div>`;
   let extra = '';
   if (e.kind === 'shot') {
     extra = '<div id="preview">正在查找图片…</div>';
@@ -262,7 +272,7 @@ export function showDetails(el, info) {
   const fields = damage
     ? ''
     : Object.entries(e.f)
-        .filter(([k]) => !k.endsWith('帧时'))
+        .filter(([k]) => !k.endsWith('帧时') && !(k === '区域名称' && e.f.所在载具))
         .map(([k, v]) => kv(k, v, k, words))
         .join('');
   const data =
@@ -271,8 +281,8 @@ export function showDetails(el, info) {
   const jump = (x, why = '') =>
     eventBtn(
       x,
-      `<time>${time(x.t).slice(0, 8)}</time><span class="clip">${esc(x.kind === 'destroy' ? `${x.f.名称 || x.f.英文名 || x.f.载具} · ${x.f.损毁状态}` : x.title + ' · ' + x.text)}</span>${why ? `<small style="flex:none">${why}</small>` : ''}`,
-      `class="jump${isCritical(x) ? ' critical' : ''}${x === e ? ' on' : ''}" title="${esc(x.text)}"`,
+      `<time>${time(x.t).slice(0, x.kind === 'destroy' ? 12 : 8)}</time><span class="clip">${esc(x.kind === 'destroy' ? `${x.f.名称 || x.f.英文名 || x.f.载具 || '未知载具'} · ${x.f.损毁状态}` : x.title + ' · ' + x.text)}</span>${why ? `<small style="flex:none">${why}</small>` : ''}`,
+      `class="jump${isCritical(x) ? ' critical' : ''}${x === e ? ' on' : ''}" title="${x === e ? '查看当前事件原文' : esc(x.text)}"`,
     );
   const stages =
     e.kind === 'load' && e.steps?.length

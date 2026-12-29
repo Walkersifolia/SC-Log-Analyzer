@@ -105,11 +105,13 @@ function combat(c) {
         ref = instance(full, get(s, /Vehicle '[^']+'\s*\[(\d+)\]/i), vehicle),
         id = ref.实体ID;
       const level = s.match(/(?:destroy )?level\s*\[?(\d+)\]?\s*(?:->|to)\s*\[?(\d+)/i);
+      // Older builds use “caused by … with 'Combat'” instead of “reason [Combat]”.
+      const legacy = get(s, /\bcaused by '[^']*'\s*(?:\[\d+\]\s*)?with '([A-Za-z]+)'/i);
       const from = level?.[1],
         to = level?.[2],
-        reason = get(s, /reason\s*\[([^\]]+)\]/i),
+        reason = get(s, /reason\s*\[([^\]]+)\]/i) || (Object.hasOwn(why, legacy) ? legacy : ''),
         owner = get(s, /owner player \[(\d+)/),
-        driver = get(s, /driver \[(\d+)/);
+        driver = get(s, /driver \[(\d+)/) || get(s, /\bdriven by '[^']*'\s*\[(\d+)\]/i);
       const killer = get(s, /(?:killer|caused by) '([^']+)'/i),
         killerId = get(s, /(?:killer|caused by) '[^']+'\s*\[(\d+)/i),
         area = get(s, /in zone '([^']+)'/);
@@ -181,7 +183,8 @@ function combat(c) {
     } else if (tag === '[ActorState] Dead' || /Actor Death|Actor Death Event|Actor Killed/i.test(tag)) {
       const victim = get(s, /Actor '([^']+)'/i),
         actorId = get(s, /Actor '[^']+'\s*\[(\d+)/i),
-        from = get(s, /(?:from zone|in zone|at location) '([^']+)'/i),
+        location = s.match(/(?:from zone|in zone|at location) '([^']+)'\s*(?:\[(\d+)\])?/i),
+        from = location?.[1].trim() || '',
         to = get(s, /to zone '([^']+)'/i);
       const killer = get(s, /(?:killed by|killer|by actor|by) '([^']+)'/i),
         weapon = get(s, /(?:using|weapon) '([^']+)'/i),
@@ -194,7 +197,7 @@ function combat(c) {
         武器: weapon,
         伤害类型: damage,
         区域: from,
-        原区域ID: get(s, /(?:from zone|in zone) '[^']+'\s*\[(\d+)\]/i),
+        原区域ID: location?.[2] || '',
         原区域为损毁载具: /destroyed vehicle with detached interior/i.test(s) ? '是' : '',
         目标区域: to,
         自杀: suicide ? '是' : killer ? '否' : '未记录',

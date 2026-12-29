@@ -217,6 +217,7 @@ worker.onmessage = ({ data: m }) => {
   }
   const old = index,
     anchor = currentAnchor(),
+    expanded = expandedDetails(),
     insTop = inspector.scrollTop;
   const append = !m.reset,
     rotated = m.reset && !pending && old.lines.length;
@@ -238,6 +239,7 @@ worker.onmessage = ({ data: m }) => {
   rawN = Math.min(rawN, lines.length);
   labelFile();
   render();
+  if (!rotated && sel()) restoreDetails(expanded);
   if (append && file.live && !state.context && !prevPage) {
     if (
       followTail &&
@@ -370,7 +372,7 @@ const chip = (act, text, attr = '') =>
   `<button data-act="${act}" ${attr} title="${esc(text)}">${esc(short(text, 36))}${icon('x')}</button>`;
 function chips() {
   const arr = [];
-  if (prevPage) arr.push(button('return', 'back', state.context ? '返回筛选' : '返回事件'));
+  if (prevPage) arr.push(button('return', 'back', prevPage.state.context ? '返回上下文' : state.context ? '返回筛选' : '返回事件'));
   if (state.context)
     arr.push(`<span class="nowrap">上下文　${time(state.context.a)} — ${time(state.context.b)}</span>`);
   else if (!prevPage) {
@@ -574,6 +576,14 @@ narrow.addEventListener('change', () => {
   inspector.hidden = narrow.matches && !sel();
 });
 inspector.hidden = narrow.matches;
+function expandedDetails() {
+  return [...inspector.querySelectorAll('details')].map((el) => el.open);
+}
+function restoreDetails(expanded) {
+  inspector.querySelectorAll('details').forEach((el, i) => {
+    if (expanded[i] !== undefined) el.open = expanded[i];
+  });
+}
 function details() {
   if (inspector.hidden) {
     if (!sel()) inspector.replaceChildren();
@@ -584,6 +594,7 @@ function details() {
     chosen: isRaw() ? null : chosen,
     raw: isRaw() ? sel() : null,
     selectedGroup,
+    inContext: !!state.context,
     words,
     when,
     time,
@@ -606,7 +617,7 @@ function select(e, group = false, scroll = true) {
 }
 function jumpItem(e) {
   if (!e) return;
-  if (state.mode === 'summary' && index.groups.get(e.group).length > 1) {
+  if (state.mode === 'summary' && index.groups.get(e.group)?.length > 1) {
     if (!state.q && !state.filters.length && !state.from && !state.to && !state.context) open.add(e.group);
     collapsed.delete(e.group);
     rebuild();
@@ -615,12 +626,9 @@ function jumpItem(e) {
   showRow(findRow(e.id, e.n));
 }
 function next(dir) {
-  if (hits.length)
-    jumpItem(
-      hits[
-        focusIndex < 0 ? (dir === 1 ? 0 : hits.length - 1) : (focusIndex + dir + hits.length) % hits.length
-      ],
-    );
+  if (!hits.length) return notify('没有匹配的记录');
+  if (hits.length === 1 && focusIndex === 0) notify('只有这一条匹配记录');
+  jumpItem(hits[focusIndex < 0 ? (dir === 1 ? 0 : hits.length - 1) : (focusIndex + dir + hits.length) % hits.length]);
 }
 function filterChanged() {
   collapsed.clear();
@@ -633,31 +641,50 @@ function filterChanged() {
   inspector.scrollTop = 0;
   render();
 }
+function sourceEvent(n) {
+  // 同一行可属于多条事件。从详情进入原文时，优先回到原来的那一条。
+  return chosen?.lines.includes(n) ? chosen : index.sources.get(n)?.[0];
+}
 function changeMode(mode) {
   if (q.value !== state.q && !state.context) search();
   if (mode === state.mode) return;
-  if (prevPage && !state.context && mode !== 'raw') {
+  if (isRaw() && prevPage && prevPage.state.mode !== 'raw') {
     back();
-    if (mode !== state.mode) changeMode(mode);
-    return;
+    if (mode === state.mode) return;
+  }
+  // 标签切换也保留关联事件或上下文；摘要与明细之间切换不应触发“返回”。
+  if (mode === 'raw' && prevPage) {
+    if (chosen) return jumpLine(chosen.n);
+    remember(true);
+    state.context = null;
   }
   const anchor = currentAnchor();
-  if (isRaw() && rawN) chosen = index.sources.get(rawN)?.[0] || null;
+  const expanded = !isRaw() && mode !== 'raw' && chosen && expandedDetails();
+  const top = inspector.scrollTop;
+  if (isRaw() && rawN) chosen = sourceEvent(rawN) || null;
   if (mode === 'raw' && chosen) rawN = chosen.n;
   state.mode = mode;
   selectedGroup = false;
   render();
+  if (expanded) {
+    restoreDetails(expanded);
+    inspector.scrollTop = top;
+  }
   restoreAnchor(anchor);
   if (sel()) showRow(findRow(sel().id, sel().n), false);
 }
-function remember() {
-  if (!prevPage)
+function remember(raw = false) {
+  // 事件跳转共用一个返回点；进入原文时另存当前事件和上下文。
+  if (!prevPage || (raw && !isRaw()))
     prevPage = {
+      previous: prevPage,
       state: { ...state },
       anchor: currentAnchor(),
       chosen,
       rawN,
       selectedGroup,
+      detailsLimit,
+      expanded: expandedDetails(),
       hidden: inspector.hidden,
       scroll: inspector.scrollTop,
       open,
@@ -666,25 +693,33 @@ function remember() {
   open = new Set(open);
   collapsed = new Set();
 }
-function back() {
+function back(toStart = false) {
   if (!prevPage) return;
-  const p = prevPage;
-  prevPage = null;
+  clearTimeout(searchTimer);
+  const p = (toStart && prevPage.previous) || prevPage;
+  prevPage = p.previous;
   Object.assign(state, p.state);
   q.value = state.q;
   chosen = index.byId.get(p.chosen?.id) || null;
   rawN = p.rawN;
   selectedGroup = p.selectedGroup;
+  detailsLimit = p.detailsLimit;
   open = p.open;
   collapsed = p.collapsed;
   inspector.hidden = p.hidden;
   render();
   restoreAnchor(p.anchor);
+  restoreDetails(p.expanded);
   inspector.scrollTop = p.scroll;
 }
 function jumpLine(n) {
   if (!index.lines[n - 1]) return notify('行号超出文件范围');
-  remember();
+  if (isRaw() && rawN === n && hits.includes(sel())) {
+    showRow(findRow(null, n));
+    notify(`已定位到原文第 ${n} 行`);
+    return;
+  }
+  remember(true);
   Object.assign(state, {
     mode: 'raw',
     q: '',
@@ -703,7 +738,7 @@ function jumpLine(n) {
   showRow(n - 1);
 }
 function context(e) {
-  if (!e) return;
+  if (!e) return notify('此行没有对应事件');
   remember();
   state.context = { a: e.t - 120000, b: e.t + 30000, session: e.meta.会话 };
   state.mode = 'detail';
@@ -712,14 +747,23 @@ function context(e) {
   state.filters = [];
   chosen = e;
   selectedGroup = false;
+  detailsLimit = 8;
+  inspector.hidden = false;
   inspector.scrollTop = 0;
   render();
   showRow(findRow(e.id, e.n));
 }
 function gotoEvent(e) {
-  if (!e) return;
+  if (!e) return notify('记录已变化，请重新选择');
+  if (!isRaw() && e === chosen && !selectedGroup) return jumpLine(e.n);
   if (isRaw() || !hits.includes(e)) context(e);
-  else jumpItem(e);
+  else {
+    if (chosen && chosen !== e) {
+      remember();
+      chips();
+    }
+    jumpItem(e);
+  }
 }
 
 // 原生 dialog 提供键盘焦点与 Esc。筛选草稿只在应用时生效。
@@ -832,13 +876,14 @@ function options() {
 function addField(choice) {
   const key = $('#fieldKey').value,
     value = choice || $('#fieldValue').value.trim();
-  if (!value) return;
+  if (!value) return false;
   const exact = !!choice || $('#op').value === 'is';
   const pos = draft.findIndex((x) => x.key === key && x.value === value && x.exact === exact);
   if (pos < 0) draft.push({ key, value, exact });
   else if (choice) draft.splice(pos, 1);
   $('#fieldValue').value = '';
   options();
+  return true;
 }
 function apply() {
   const parse = (id) => ($(id).value ? Date.parse($(id).value + (state.utc ? 'Z' : '')) : null);
@@ -903,14 +948,18 @@ function askLine() {
     300,
   );
 }
+function showOverview() {
+  chosen = null;
+  rawN = 0;
+  selectedGroup = false;
+  focusIndex = -1;
+  inspector.scrollTop = 0;
+  details();
+  draw();
+}
 function closeDetail() {
-  if (sel() && !narrow.matches) {
-    chosen = null;
-    selectedGroup = false;
-    rawN = 0;
-    details();
-    draw();
-  } else inspector.hidden = true;
+  if (sel() && !narrow.matches) showOverview();
+  else inspector.hidden = true;
 }
 function handle(act, btn) {
   const d = btn.dataset,
@@ -920,7 +969,7 @@ function handle(act, btn) {
     prevPage &&
     ['mine', 'bad', 'cat', 'none', 'all', 'filters', 'categories', 'addExact', 'clear'].includes(act)
   )
-    back();
+    back(true);
   switch (act) {
     case 'notices':
       send('notices');
@@ -1018,7 +1067,7 @@ function handle(act, btn) {
       addField(d.val);
       break;
     case 'addField':
-      addField();
+      $('#problem').textContent = addField() ? '' : '请输入筛选值，或从下方选择。';
       $('#fieldValue').focus();
       break;
     case 'addExact': {
@@ -1046,39 +1095,35 @@ function handle(act, btn) {
       closeDetail();
       break;
     case 'overview':
-      chosen = null;
-      rawN = 0;
-      selectedGroup = false;
-      details();
-      draw();
+      showOverview();
       break;
     case 'hide':
       inspector.hidden = true;
       break;
     case 'event':
-      gotoEvent(index.byId.get(d.id));
-      break;
     case 'incidentEvent': {
       const linked = index.byId.get(d.id);
-      if (linked && linked !== chosen) {
-        remember();
-        if (!hits.includes(linked)) context(linked);
-        else {
-          chips();
-          jumpItem(linked);
-        }
-      }
+      if (act === 'incidentEvent' && linked && linked === chosen) jumpLine(linked.n);
+      else gotoEvent(linked);
       break;
     }
     case 'incidentCopy':
-      if (!isRaw() && chosen?.incident) send('copy', { text: incidentSummary(chosen) });
+      if (!isRaw() && chosen?.incident) send('copy', { text: incidentSummary(chosen), what: 'incident' });
+      else notify('请先选择一条事故记录');
       break;
     case 'source': {
-      const e = index.sources.get(n)?.[0];
+      const e = sourceEvent(n);
       if (e) {
-        if (prevPage) back();
+        if (prevPage) {
+          back();
+          if (!isRaw() && chosen === e && !selectedGroup && !inspector.hidden) {
+            showRow(findRow(e.id, e.n), false);
+            break;
+          }
+        }
         if (isRaw()) changeMode('summary');
-        gotoEvent(e);
+        if (hits.includes(e)) jumpItem(e);
+        else context(e);
       } else notify('此行没有对应事件');
       break;
     }
@@ -1101,8 +1146,10 @@ function handle(act, btn) {
       break;
     case 'more': {
       const top = inspector.scrollTop;
+      const expanded = expandedDetails();
       detailsLimit += 50;
       details();
+      restoreDetails(expanded);
       inspector.scrollTop = top;
       break;
     }
@@ -1120,10 +1167,11 @@ function handle(act, btn) {
       openOutput(act === 'export');
       break;
     case 'copyOne':
-      if (sel()) send('copy', { text: serialize([sel()], isRaw(), 'txt', false, state.utc) });
+      if (sel()) send('copy', { text: serialize([sel()], isRaw(), 'txt', false, state.utc), what: isRaw() ? 'raw' : 'event' });
+      else notify('请先选择一条记录');
       break;
     case 'copyRaw':
-      send('copy', { text: index.lines[n - 1].raw });
+      send('copy', { text: index.lines[n - 1].raw, what: 'raw' });
       break;
     case 'output':
       output();
@@ -1160,7 +1208,9 @@ document.addEventListener('click', (ev) => {
     return;
   }
   const el = ev.target.closest('[data-index]');
-  if (!el || getSelection()?.toString()) return;
+  if (!el) return;
+  const selection = getSelection();
+  if (selection && !selection.isCollapsed && list.contains(selection.anchorNode)) return;
   const row = rows[Number(el.dataset.index)];
   if (row.step) {
     jumpLine(row.step.n);
@@ -1171,8 +1221,8 @@ document.addEventListener('click', (ev) => {
 function search() {
   clearTimeout(searchTimer);
   const v = q.value;
-  if (prevPage && state.context) {
-    back();
+  if (prevPage && !isRaw()) {
+    back(true);
     q.value = v;
   }
   state.q = v;
@@ -1184,7 +1234,10 @@ q.oninput = () => {
 };
 menu.oninput = (e) => {
   if (e.target.id === 'historyQ') fileChoices();
-  if (e.target.id === 'fieldValue') options();
+  if (e.target.id === 'fieldValue') {
+    $('#problem').textContent = '';
+    options();
+  }
   if (e.target.id === 'line') e.target.setCustomValidity('');
 };
 menu.onchange = (e) => {

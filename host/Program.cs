@@ -13,7 +13,8 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        if (UpdateTransaction.RunHelperIfRequested(args)) return;
+        if (UpdateTransaction.RunHelperIfRequested(args, message =>
+            MessageBox.Show(message, "SC 日志分析器 · 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning))) return;
         var resume = UpdateTransaction.TryGetResume(out var file, out var follow);
         ApplicationConfiguration.Initialize();
         Application.Run(new Viewer(resume ? file : args.FirstOrDefault(), resume && follow));
@@ -148,7 +149,7 @@ internal sealed class Viewer : Form
                         if (IsHandleCreated && !IsDisposed && !Disposing)
                             _ = InvokeAsync(() => Post(new { type = "updateWarning", message }));
                     });
-                    UpdateTransaction.SignalReady();
+                    await UpdateTransaction.SignalReady();
                     catalog.Discover();
                     _ = ListFiles();
                     var initial = File.Exists(launchFile) ? Path.GetFullPath(launchFile) : null;
@@ -185,7 +186,20 @@ internal sealed class Viewer : Form
                     if (live && file != null && mode != "current") await Open(file, mode, true);
                     break;
                 case "save": Save(Arg("ext"), Arg("text")); break;
-                case "copy": Clipboard.SetText(Arg("text")); Post(new { type = "notice", text = "已复制" }); break;
+                case "copy":
+                    var text = Arg("text");
+                    if (string.IsNullOrEmpty(text)) { Post(new { type = "notice", text = "没有可复制的内容" }); break; }
+                    try { Clipboard.SetText(text); }
+                    catch (ExternalException) { Post(new { type = "error", text = "剪贴板正被占用，请再点一次复制。" }); break; }
+                    var copied = Arg("what") switch
+                    {
+                        "incident" => "已复制事故摘要（已脱敏）",
+                        "event" => "已复制当前事件",
+                        "raw" => "已复制原文",
+                        _ => "已复制"
+                    };
+                    Post(new { type = "notice", text = copied });
+                    break;
                 case "image": await ImageAction(Arg("path"), Arg("action")); break;
             }
         }

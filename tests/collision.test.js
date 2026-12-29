@@ -50,6 +50,18 @@ test('真正具名的碰撞体与撞击实体分开，长 ID 精确保留；未�
   assert.doesNotMatch(incidentSummary(hit), /Internal|9007199254740993157|Hull|customPart|Frost|x:/);
 });
 
+test('分享区域只使用内嵌索引中的地点和完整星区词组，不复制自由文本', () => {
+  const summary = zone => incidentSummary(analyzeSample(impact(4, 'cockpit', 'x: 3, y: 4, z: 0')
+    .replace('cluster_demo (Frost Camp)', zone)).events.find(e => e.kind === 'fatal'));
+  for (const place of ['Golden Ridge', 'Wild Acres']) {
+    const text = summary(`cluster_demo (${place})`);
+    assert.ok(text.includes(place));
+    assert.match(text, /驾驶舱.*相对速率 5\.00 m\/s.*撞击对象未知/);
+  }
+  for (const zone of ['cluster_demo (Private Ridge)', 'cluster_demo (Wild Private)', 'Private (Wild Acres)', 'cluster_demo (Wild Acres 98765)'])
+    assert.doesNotMatch(summary(zone), /Private|Wild|Ridge|Acres|98765/);
+});
+
 test('无效或缺失速度分量不得借用后续碰撞体坐标、距离或帧时间', () => {
   for (const v of ['x: 3, y: 4', 'x: 3, y: 4, z: 5oops', 'x: 3, y: 4, z: 1e999', 'x: 0, y: NaN, z: 0', '']) {
     const e = analyzeSample(impact(5, 'tail', v)).events.find(x => x.kind === 'fatal');

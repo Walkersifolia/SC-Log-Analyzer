@@ -137,7 +137,7 @@ internal static class UpdateFiles
         if ((Plain(file.SafeFileHandle).Attributes & FileAttributes.ReadOnly) != 0)
             throw new InvalidDataException("当前程序只读，请手动更新。");
         if (new DriveInfo(Path.GetPathRoot(target)!).AvailableFreeSpace < file.Length + extraSpace)
-            throw new InvalidDataException("当前磁盘空间不足，无法暂存更新与备份。");
+            throw new InvalidDataException("当前磁盘空间不足，无法暂存更新与助手。");
         foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(target)))
         {
             using (process)
@@ -158,7 +158,7 @@ internal static class UpdateFiles
     internal static void RemoveOwned(string path, string identity)
     {
         var name = Path.GetFileName(path);
-        if (!new[] { ".sc-update-", ".sc-helper-", ".sc-backup-" }.Any(prefix =>
+        if (!new[] { ".sc-update-", ".sc-helper-" }.Any(prefix =>
             name.StartsWith(prefix, StringComparison.Ordinal) && name.Length == prefix.Length + 36 &&
             Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _)))
             throw new InvalidDataException("不是更新事务创建的文件。");
@@ -168,8 +168,11 @@ internal static class UpdateFiles
         if (file.IsInvalid && Marshal.GetLastWin32Error() == 2) return;
         if (Identity(file) != identity) throw new InvalidDataException("暂存文件身份已变化，未清理。");
         RequirePath(file, path);
-        int remove = 1;
-        if (!SetFileInformationByHandle(file, 4 /* FileDispositionInfo */, ref remove, sizeof(int)))
+        // 仅在重启失败、没有子进程接手时，助手才需在自身映像还被映射时移除临时文件名。
+        bool runningHelper = path == Environment.ProcessPath;
+        int remove = runningHelper ? 3 /* DELETE | POSIX_SEMANTICS */ : 1;
+        if (!SetFileInformationByHandle(file, runningHelper ? 21 /* FileDispositionInfoEx */ : 4 /* FileDispositionInfo */,
+            ref remove, sizeof(int)))
             throw new IOException("更新临时文件仍被占用。", new Win32Exception());
     }
 }

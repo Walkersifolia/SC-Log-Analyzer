@@ -644,11 +644,6 @@ main {
   background: none;
   color: var(--muted);
 }
-.fast button.on:last-child {
-  color: var(--warm);
-  background: var(--warm-soft);
-  border-color: var(--warm-line);
-}
 .content {
   flex: 1;
   min-width: 0;
@@ -1148,6 +1143,7 @@ footer button {
 
 #inspector {
   flex: 0 0 var(--right);
+  scroll-padding-top: 55px;
   border-left: 1px solid var(--edge);
   padding: 0 9px 14px 17px;
   min-height: 0;
@@ -1212,7 +1208,28 @@ footer button {
   margin: 9px 0;
 }
 .hypothesis b { color: var(--warm); }
-.incident .unrecorded,
+.damage-batch {
+  margin: 9px 0;
+  padding: 9px 10px 6px;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+.damage-batch .batch-link {
+  width: 100%;
+  padding: 4px 0;
+  justify-content: space-between;
+  color: var(--accent);
+  text-align: left;
+  white-space: normal;
+  line-height: 1.5;
+  border: 0;
+  background: none;
+}
+.batch-link:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.damage-batch details { font-size: 12px; }
+.damage-batch details summary { color: var(--secondary); }
+.damage-batch details p { margin-top: 4px; }
 .incident small {
   color: var(--muted);
   font-size: 12px;
@@ -1232,7 +1249,7 @@ footer button {
   display: grid;
   flex: 1;
   min-width: 0;
-  grid-template-columns: 71px 1fr;
+  grid-template-columns: minmax(71px, max-content) minmax(0, 1fr);
   align-items: start;
   padding: 5px 2px;
   text-align: left;
@@ -1247,6 +1264,7 @@ footer button {
   font: 12px/20px var(--mono);
   text-align: right;
   color: var(--muted);
+  white-space: nowrap;
 }
 .incident .line-ref { padding: 0 3px; color: var(--accent); }
 .incident small { display: block; font-size: 11px; }
@@ -1712,6 +1730,7 @@ dialog input[type='checkbox'] {
   transform: translateX(-50%);
   overflow-wrap: anywhere;
 }
+#toast { pointer-events: none; }
 #drop {
   display: grid;
   place-items: center;
